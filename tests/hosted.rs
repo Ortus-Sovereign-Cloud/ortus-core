@@ -1,0 +1,137 @@
+//! Hosted Ortus: two workspaces in one program never see each other. Both
+//! have a person with the same address; a session, a person invited and a
+//! host name of one never reach the other, and a host that names no
+//! workspace is not found.
+
+use std::sync::Arc;
+
+use ortus_core::auth::accounts::Role;
+use ortus_core::config::Config;
+use ortus_core::hosted::{HostedApp, Settings, Workspaces};
+use ortus_core::instance::testing_auth::signed_in;
+use rust_web_server::test_client::TestClient;
+use serde_json::Value;
+
+fn base(root: &std::path::Path) -> Config {
+    let dir = root.to_string_lossy().to_string();
+    Config::load(None, &|name| match name {
+        "ORTUS_DATA_DIR" => Some(dir.clone()),
+        "ORTUS_APPS_OFF" => Some("none".into()),
+        _ => None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn two_workspaces_in_one_program_never_see_each_other() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (alpha_ws, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    let (beta_ws, beta) = rt.block_on(workspaces.create("beta", 0)).unwrap();
+    assert_ne!(alpha_ws.id, beta_ws.id);
+    assert!(
+        rt.block_on(workspaces.create("alpha", 0)).is_err(),
+        "a name is taken once"
+    );
+    assert!(
+        rt.block_on(workspaces.create("admin", 0)).is_err(),
+        "reserved"
+    );
+    assert!(
+        rt.block_on(workspaces.create("Not Valid", 0)).is_err(),
+        "not a host name"
+    );
+
+    // The same person, an owner in each.
+    let a = signed_in(&alpha, "olena@ministry.example", Role::Owner);
+    let b = signed_in(&beta, "olena@ministry.example", Role::Owner);
+    let client = TestClient::new(HostedApp::new(Arc::clone(&workspaces)));
+    let get = |host: &str, token: &str, path: &str| {
+        client
+            .get(path)
+            .header("Host", host)
+            .header("Cookie", &format!("ortus={token}"))
+            .send()
+    };
+    let me = |host: &str, token: &str| -> Value {
+        let r = get(host, token, "/api/v1/me");
+        assert_eq!(200, r.status(), "{host}: {}", r.body_text());
+        serde_json::from_str(r.body_text()).unwrap()
+    };
+    let alpha_me = me("alpha.ortus.test", &a);
+    let beta_me = me("beta.ortus.test", &b);
+    assert_ne!(alpha_me["id"], beta_me["id"], "two people, not one");
+
+    // A session of one workspace is nothing in the other.
+    assert_eq!(401, get("beta.ortus.test", &a, "/api/v1/me").status());
+    assert_eq!(401, get("alpha.ortus.test", &b, "/api/v1/me").status());
+
+    // Someone invited to alpha is not in beta.
+    let invited = client
+        .post("/api/v1/admin/users")
+        .header("Host", "alpha.ortus.test")
+        .header("Cookie", &format!("ortus={a}"))
+        .header("X-Requested-With", "ortus")
+        .header("Content-Type", "application/json")
+        .body_text(r#"{"email":"taras@ministry.example","name":"Taras Koval"}"#)
+        .send();
+    assert_eq!(200, invited.status(), "{}", invited.body_text());
+    let people = |host: &str, token: &str| {
+        get(host, token, "/api/v1/admin/users")
+            .body_text()
+            .to_string()
+    };
+    assert!(people("alpha.ortus.test", &a).contains("taras@ministry.example"));
+    assert!(
+        !people("beta.ortus.test", &b).contains("taras@ministry.example"),
+        "alpha's invitation is not in beta"
+    );
+
+    // Hosts that name no workspace.
+    for host in [
+        "gamma.ortus.test",
+        "ortus.test",
+        "alpha.ortus.test.evil.example",
+        "evil.example",
+        "admin.ortus.test",
+    ] {
+        assert_eq!(404, get(host, &a, "/api/v1/me").status(), "{host}");
+    }
+
+    // An idle workspace closes and opens again on its next request.
+    assert_eq!(2, workspaces.open_count());
+    drop((alpha, beta));
+    assert_eq!(2, workspaces.close_idle(i64::MAX));
+    assert_eq!(0, workspaces.open_count());
+    assert_eq!(
+        404,
+        get("alpha.ortus.test", &a, "/api/v1/me").status(),
+        "closed: the sync path does not open"
+    );
+
+    // Opened again from its own files, with its data and sessions.
+    let reopened = rt
+        .block_on(workspaces.instance_for_host("Alpha.Ortus.Test", 1))
+        .unwrap()
+        .expect("alpha opens again");
+    assert_eq!(alpha_me["id"], me("alpha.ortus.test", &a)["id"]);
+    assert!(people("alpha.ortus.test", &a).contains("taras@ministry.example"));
+    assert!(rt
+        .block_on(workspaces.instance_for_host("gamma.ortus.test", 1))
+        .unwrap()
+        .is_none());
+    drop(reopened);
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -35,16 +35,26 @@ impl Instance {
         apps: Vec<Arc<dyn App>>,
         now_ms: i64,
     ) -> Result<Arc<Self>, String> {
+        let key = std::env::var("ORTUS_SECRETS_KEY").ok();
+        Self::open_with_key(config, apps, now_ms, key).await
+    }
+
+    /// As [`Instance::open`], with the secrets key given (`None`: the key
+    /// file in the data directory), never read from the environment: a
+    /// hosted workspace keeps its own key.
+    pub async fn open_with_key(
+        config: Config,
+        apps: Vec<Arc<dyn App>>,
+        now_ms: i64,
+        secrets_key: Option<String>,
+    ) -> Result<Arc<Self>, String> {
         app::check(&apps)?;
         let store = config.open_store().await.map_err(|e| e.to_string())?;
         let files = Arc::new(config.open_files().map_err(|e| e.to_string())?);
         install(store.as_ref(), &schemas(&apps), now_ms)
             .await
             .map_err(|e| e.to_string())?;
-        let keys = crate::secrets::Keyring::load(
-            &config.data_dir,
-            std::env::var("ORTUS_SECRETS_KEY").ok(),
-        )?;
+        let keys = crate::secrets::Keyring::load(&config.data_dir, secrets_key)?;
         crate::secrets::check(store.as_ref(), &keys).await?;
         let places: Vec<crate::secrets::Place> = apps.iter().flat_map(|a| a.sealed()).collect();
         crate::secrets::seal_all_with(store.as_ref(), &keys, &places).await?;

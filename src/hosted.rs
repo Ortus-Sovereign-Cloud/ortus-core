@@ -1,0 +1,401 @@
+//! Hosted Ortus: many workspaces in one program.
+//!
+//! Each workspace is a whole installation of its own, with its own SQLite
+//! file, files and secrets key under `<root>/workspaces/<id>/`, opened on
+//! its first request and closed when idle. The workspace comes from the
+//! request's host name (`<name>.<domain>`); a host that names no open
+//! workspace is not found, never answered by another workspace.
+//!
+//! A single installation (the usual way to run Ortus) does not use this
+//! module at all.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rust_web_server::application::{Application, AsyncResponse};
+use rust_web_server::prelude::*;
+
+use crate::app::App;
+use crate::config::{Config, Database, FileStore};
+use crate::instance::Instance;
+use crate::storage::{AsyncStore, SqliteStore, StoreError};
+
+/// Where the workspaces live and the domain they are served under.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The directory holding `hosted.db` and `workspaces/`.
+    pub root: PathBuf,
+    /// The domain workspaces are named under: `ortus.cc` serves
+    /// `<name>.ortus.cc`. A port, when there is one, is part of it
+    /// (`localhost:8080`) and of each workspace's public address.
+    pub domain: String,
+    /// `https`, or `http` for tests on loopback.
+    pub scheme: String,
+}
+
+/// One workspace in the directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    /// A generated id: names directories and prefixes, never chosen by
+    /// anyone.
+    pub id: String,
+    /// The name people chose: `<name>.<domain>`.
+    pub name: String,
+    /// `active` or `suspended`.
+    pub state: String,
+}
+
+/// The directory of workspaces: names, ids and states.
+pub struct Directory {
+    store: SqliteStore,
+}
+
+/// Names a workspace may not take.
+const RESERVED: &[&str] = &[
+    "app",
+    "www",
+    "mail",
+    "smtp",
+    "imap",
+    "api",
+    "admin",
+    "owner",
+    "status",
+    "help",
+    "support",
+    "abuse",
+    "postmaster",
+    "security",
+    "billing",
+    "login",
+    "signup",
+    "gov",
+    "ministry",
+    "police",
+    "bank",
+];
+
+impl Directory {
+    pub async fn open(root: &std::path::Path) -> Result<Self, String> {
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let store = SqliteStore::open(&root.join("hosted.db")).map_err(|e| e.to_string())?;
+        store
+            .execute(
+                "CREATE TABLE IF NOT EXISTS hosted_workspaces (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    state TEXT NOT NULL,
+                    created_at BIGINT NOT NULL
+                )",
+                &[],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Self { store })
+    }
+
+    /// Whether `name` can be a workspace's name: 3 to 30 letters, digits
+    /// and inner hyphens, not reserved.
+    pub fn name_is_valid(name: &str) -> bool {
+        let ok_chars = name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        (3..=30).contains(&name.len())
+            && ok_chars
+            && !name.starts_with('-')
+            && !name.ends_with('-')
+            && !name.contains("--")
+            && !RESERVED.contains(&name)
+    }
+
+    /// Records a new workspace named `name`.
+    pub async fn create(&self, name: &str, now_ms: i64) -> Result<Workspace, String> {
+        if !Self::name_is_valid(name) {
+            return Err(format!("'{name}' cannot be a workspace name"));
+        }
+        let ws = Workspace {
+            id: format!("w{}", crate::auth::random_hex(12)),
+            name: name.to_string(),
+            state: "active".into(),
+        };
+        self.store
+            .execute(
+                "INSERT INTO hosted_workspaces (id, name, state, created_at) VALUES ($1, $2, $3, $4)",
+                &[ws.id.as_str().into(), ws.name.as_str().into(), ws.state.as_str().into(), now_ms.into()],
+            )
+            .await
+            .map_err(|e| match e {
+                StoreError::Conflict(_) => format!("'{name}' is taken"),
+                other => other.to_string(),
+            })?;
+        Ok(ws)
+    }
+
+    /// The workspace named `name`.
+    pub async fn by_name(&self, name: &str) -> Result<Option<Workspace>, String> {
+        let rows = self
+            .store
+            .query(
+                "SELECT id, name, state FROM hosted_workspaces WHERE name = $1",
+                &[name.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(rows.first().map(|r| Workspace {
+            id: r.text(0).unwrap_or_default().to_string(),
+            name: r.text(1).unwrap_or_default().to_string(),
+            state: r.text(2).unwrap_or_default().to_string(),
+        }))
+    }
+}
+
+/// A workspace's settings: the shared ones, with its own data directory,
+/// database file, files and public address.
+pub fn workspace_config(base: &Config, settings: &Settings, ws: &Workspace) -> Config {
+    let mut config = base.clone();
+    let dir = settings.root.join("workspaces").join(&ws.id);
+    config.data_dir = dir.clone();
+    config.database = Database::Sqlite {
+        file: dir.join("ortus.db"),
+    };
+    config.files = match &base.files {
+        FileStore::Local { .. } => FileStore::Local {
+            dir: dir.join("files"),
+        },
+        FileStore::S3(s3) => {
+            let mut s3 = s3.clone();
+            let root = s3.root.trim_end_matches('/').to_string();
+            s3.root = if root.is_empty() {
+                format!("ws/{}", ws.id)
+            } else {
+                format!("{root}/ws/{}", ws.id)
+            };
+            FileStore::S3(s3)
+        }
+    };
+    config.public_url = format!("{}://{}.{}", settings.scheme, ws.name, settings.domain);
+    // Each workspace is its own organisation: no open signup inside it,
+    // and its first person is made by the hosted signup.
+    config.signup.open = false;
+    config.setup_token = None;
+    config
+}
+
+/// The host name a request names, lower case, without a port.
+fn host_of(request: &Request) -> Option<String> {
+    let host = request
+        .get_header("Host".to_string())?
+        .value
+        .trim()
+        .to_ascii_lowercase();
+    Some(host)
+}
+
+type WorkspaceApp = rust_web_server::middleware::WithMiddleware<
+    rust_web_server::async_state::AsyncAppWithState<Arc<Instance>>,
+>;
+
+/// An open workspace.
+struct Open {
+    instance: Arc<Instance>,
+    app: WorkspaceApp,
+    last_used: AtomicI64,
+}
+
+/// The open workspaces, and how to open the others.
+pub struct Workspaces {
+    base: Config,
+    settings: Settings,
+    directory: Directory,
+    apps: Vec<Arc<dyn App>>,
+    open: Mutex<HashMap<String, Arc<Open>>>,
+}
+
+impl Workspaces {
+    pub async fn new(
+        base: Config,
+        settings: Settings,
+        apps: Vec<Arc<dyn App>>,
+    ) -> Result<Arc<Self>, String> {
+        let directory = Directory::open(&settings.root).await?;
+        Ok(Arc::new(Self {
+            base,
+            settings,
+            directory,
+            apps,
+            open: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    pub fn directory(&self) -> &Directory {
+        &self.directory
+    }
+
+    /// The workspace a host name serves, if it is `<name>.<domain>`.
+    fn name_of(&self, host: &str) -> Option<String> {
+        let suffix = format!(".{}", self.settings.domain);
+        let name = host.strip_suffix(&suffix)?;
+        Directory::name_is_valid(name).then(|| name.to_string())
+    }
+
+    /// Creates a workspace and installs it.
+    pub async fn create(
+        &self,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<(Workspace, Arc<Instance>), String> {
+        let ws = self.directory.create(name, now_ms).await?;
+        let instance = self.open_workspace(&ws, now_ms).await?;
+        Ok((ws, instance))
+    }
+
+    async fn open_workspace(&self, ws: &Workspace, now_ms: i64) -> Result<Arc<Instance>, String> {
+        let open = self.opened(ws, now_ms).await?;
+        Ok(Arc::clone(&open.instance))
+    }
+
+    async fn opened(&self, ws: &Workspace, now_ms: i64) -> Result<Arc<Open>, String> {
+        if let Some(open) = self
+            .open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&ws.id)
+        {
+            open.last_used.store(now_ms, Ordering::Relaxed);
+            return Ok(Arc::clone(open));
+        }
+        let config = workspace_config(&self.base, &self.settings, ws);
+        std::fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
+        let instance = Instance::open_with_key(config, self.apps.clone(), now_ms, None).await?;
+        let app = crate::app(Arc::clone(&instance));
+        let open = Arc::new(Open {
+            instance,
+            app,
+            last_used: AtomicI64::new(now_ms),
+        });
+        let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        // Two first requests at once: the first one opened wins.
+        let kept = map.entry(ws.id.clone()).or_insert(open);
+        Ok(Arc::clone(kept))
+    }
+
+    /// The open workspace a request is for: `None` when its host names no
+    /// active workspace.
+    async fn for_host(&self, host: &str, now_ms: i64) -> Result<Option<Arc<Open>>, String> {
+        let Some(name) = self.name_of(host) else {
+            return Ok(None);
+        };
+        let Some(ws) = self.directory.by_name(&name).await? else {
+            return Ok(None);
+        };
+        if ws.state != "active" {
+            return Ok(None);
+        }
+        Ok(Some(self.opened(&ws, now_ms).await?))
+    }
+
+    /// The workspace installation a host name serves, opened if it was
+    /// closed: `None` for a host that names no active workspace.
+    pub async fn instance_for_host(
+        &self,
+        host: &str,
+        now_ms: i64,
+    ) -> Result<Option<Arc<Instance>>, String> {
+        Ok(self
+            .for_host(&host.to_ascii_lowercase(), now_ms)
+            .await?
+            .map(|o| Arc::clone(&o.instance)))
+    }
+
+    /// Closes workspaces unused since `before_ms` that no request holds.
+    pub fn close_idle(&self, before_ms: i64) -> usize {
+        let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let before = map.len();
+        map.retain(|_, open| {
+            open.last_used.load(Ordering::Relaxed) >= before_ms || Arc::strong_count(open) > 1
+        });
+        before - map.len()
+    }
+
+    /// How many workspaces are open.
+    pub fn open_count(&self) -> usize {
+        self.open.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+}
+
+/// The HTTP application of hosted Ortus: each request goes to its
+/// workspace's own application, found from the host name.
+#[derive(Clone)]
+pub struct HostedApp {
+    workspaces: Arc<Workspaces>,
+}
+
+impl HostedApp {
+    pub fn new(workspaces: Arc<Workspaces>) -> Self {
+        Self { workspaces }
+    }
+}
+
+fn not_found(request: &Request) -> Response {
+    crate::api::ApiError::not_found("There is no such workspace.").response(request)
+}
+
+impl Application for HostedApp {
+    fn execute(&self, request: &Request, connection: &ConnectionInfo) -> Result<Response, String> {
+        // Opening a workspace waits on its database: only the async path
+        // does it. A request that arrives here finds an open one or none.
+        let Some(host) = host_of(request) else {
+            return Ok(not_found(request));
+        };
+        let Some(name) = self.workspaces.name_of(&host) else {
+            return Ok(not_found(request));
+        };
+        let open = {
+            let map = self
+                .workspaces
+                .open
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            map.values()
+                .find(|o| {
+                    o.instance
+                        .config
+                        .public_url
+                        .ends_with(&format!("//{name}.{}", self.workspaces.settings.domain))
+                })
+                .cloned()
+        };
+        match open {
+            Some(open) => open.app.execute(request, connection),
+            None => Ok(not_found(request)),
+        }
+    }
+
+    fn execute_async<'a>(
+        &'a self,
+        request: &'a Request,
+        connection: &'a ConnectionInfo,
+    ) -> Option<AsyncResponse<'a>> {
+        let workspaces = Arc::clone(&self.workspaces);
+        Some(Box::pin(async move {
+            let Some(host) = host_of(request) else {
+                return Ok(not_found(request));
+            };
+            let open = match workspaces.for_host(&host, crate::program::now_ms()).await {
+                Ok(Some(open)) => open,
+                Ok(None) => return Ok(not_found(request)),
+                Err(e) => {
+                    eprintln!("ortus: hosted: cannot open the workspace for {host}: {e}");
+                    return Ok(crate::api::ApiError::internal().response(request));
+                }
+            };
+            let answer = match open.app.execute_async(request, connection) {
+                Some(future) => future.await,
+                None => tokio::task::block_in_place(|| open.app.execute(request, connection)),
+            };
+            answer
+        }))
+    }
+}

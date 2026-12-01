@@ -17,6 +17,7 @@ pub mod dav;
 pub mod files;
 pub mod first_run;
 pub mod form;
+pub mod hosted;
 pub mod http;
 pub mod instance;
 pub mod interfaces;
