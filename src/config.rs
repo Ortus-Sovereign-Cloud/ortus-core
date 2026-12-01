@@ -53,7 +53,7 @@
 //! | `ORTUS_DATA_DIR` | `data_dir` |
 //! | `ORTUS_WEB_IP`, `ORTUS_WEB_PORT`, `ORTUS_PUBLIC_URL`, `ORTUS_TRUSTED_PROXIES` | `[web]` |
 //! | `ORTUS_DATABASE_URL`, `ORTUS_DATABASE_MAX_CONNECTIONS` | `[database]` |
-//! | `ORTUS_APPS_OFF` | `[apps] off`, comma separated |
+//! | `ORTUS_APPS_OFF` | `[apps] off`, comma separated; unset: tasks, approvals and records; `none`: every app on |
 //! | `ORTUS_SETUP_TOKEN` | the first-start token (environment only) |
 //! | `ORTUS_MAIL_HOST`, `_PORT`, `_SECURITY`, `_USERNAME`, `_PASSWORD`, `_FROM` | `[outgoing_mail]` |
 //! | `ORTUS_SIGNUP_OPEN`, `_ACCOUNTS_PER_DAY`, `_ACCOUNTS_PER_ADDRESS_PER_DAY`, `_ACCOUNT_DAYS`, `_QUOTA_MB` | `[signup]` |
@@ -96,6 +96,11 @@ impl Role {
         }
     }
 }
+
+/// Apps that start switched off when nothing says otherwise: tasks,
+/// approvals and records wait until an administrator switches them on
+/// (or `ORTUS_APPS_OFF` / `[apps] off` names another list; `none` or `[]`: none).
+pub const DEFAULT_APPS_OFF: &[&str] = &["tasks", "approvals", "records"];
 
 /// A network listener a program opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,9 +573,12 @@ impl Config {
             Some(list) => list
                 .split(',')
                 .map(|id| id.trim().to_string())
-                .filter(|id| !id.is_empty())
+                .filter(|id| !id.is_empty() && id != "none")
                 .collect(),
-            None => file.apps.off.unwrap_or_default(),
+            None => file
+                .apps
+                .off
+                .unwrap_or_else(|| DEFAULT_APPS_OFF.iter().map(|id| id.to_string()).collect()),
         };
         Ok(Self {
             roles,
@@ -690,6 +698,22 @@ mod tests {
             }],
             config.listeners()
         );
+    }
+
+    #[test]
+    fn tasks_approvals_and_records_start_off_unless_told_otherwise() {
+        assert_eq!(
+            vec!["tasks", "approvals", "records"],
+            load(None, &[]).unwrap().apps_off
+        );
+        assert!(load(None, &[("ORTUS_APPS_OFF", "none")])
+            .unwrap()
+            .apps_off
+            .is_empty());
+        assert!(load(Some("[apps]\noff = []"), &[])
+            .unwrap()
+            .apps_off
+            .is_empty());
     }
 
     #[test]

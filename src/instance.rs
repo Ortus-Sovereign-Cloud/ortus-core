@@ -112,13 +112,19 @@ pub mod testing {
     use crate::files::Files;
     use crate::storage::{install, SqliteStore};
 
+    /// The default configuration with every app on (an installation
+    /// starts tasks, approvals and records off; tests test them all).
+    pub fn every_app_on() -> Config {
+        Config::load(None, &|name| {
+            (name == "ORTUS_APPS_OFF").then(|| "none".to_string())
+        })
+        .expect("the default configuration")
+    }
+
     /// A fresh installation with `apps`, every schema installed. Its files
     /// directory is under the system's temporary directory.
     pub fn instance(apps: Vec<Arc<dyn App>>) -> Arc<Instance> {
-        instance_with(
-            Config::load(None, &|_| None).expect("the default configuration"),
-            apps,
-        )
+        instance_with(every_app_on(), apps)
     }
 
     /// As [`instance`], with these settings (the database and files are
@@ -193,12 +199,11 @@ pub mod testing_store {
 
     use super::{schemas, Instance};
     use crate::app::App;
-    use crate::config::Config;
     use crate::files::Files;
     use crate::storage::{install, AsyncStore};
 
     pub fn instance(store: Arc<dyn AsyncStore>, apps: Vec<Arc<dyn App>>) -> Arc<Instance> {
-        let config = Config::load(None, &|_| None).expect("the default configuration");
+        let config = super::testing::every_app_on();
         crate::runtime::block_on(install(store.as_ref(), &schemas(&apps), 0)).expect("the schemas");
         let dir = std::env::temp_dir().join(format!(
             "ortus-core-store-instance-{}-{}",

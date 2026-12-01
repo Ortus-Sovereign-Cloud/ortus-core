@@ -26,7 +26,7 @@ An app (mail, drive, chat, ...) is a value implementing `ortus_core::app::App`. 
 
 Apps never depend on each other. What one may ask of another is a trait in `ortus_core::interfaces` (Calendar, Contacts, Drive, Chat, Tasks); the app that can do it provides it, and the asker gets `NotInstalled` when that app is absent or off.
 
-Every app has a switch (`Instance::switches`): off by default when listed in `[apps] off` (or `ORTUS_APPS_OFF`), and an administrator's choice in the database wins. A switched-off app leaves the switcher, its API answers `not_installed`, its jobs wait in the queue and its role tasks are not started at the next start; its data stays. The web client shows "not installed" for an app path that has no app.
+Every app has a switch (`Instance::switches`): off by default when listed in `[apps] off` (or `ORTUS_APPS_OFF`; with neither, tasks, approvals and records start off, and `none` turns every app on), and an administrator's choice in the database wins. A switched-off app leaves the switcher, its API answers `not_installed`, its jobs wait in the queue and its role tasks are not started at the next start; its data stays. The web client shows "not installed" for an app path that has no app.
 
 ## Development
 
