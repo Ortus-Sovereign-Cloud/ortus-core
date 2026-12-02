@@ -149,6 +149,8 @@ export interface Site {
   hosted?: boolean;
   /** The operators' own workspace of hosted Ortus (the owner console). */
   console?: boolean;
+  /** Where hosted Ortus signs people up: the website shows plans then. */
+  hosted_signup_url?: string | null;
 }
 
 export async function site(): Promise<Site> {

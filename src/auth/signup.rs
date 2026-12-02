@@ -350,6 +350,9 @@ async fn site(_: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> 
         "hosted": matches!(config.vars, crate::config::Vars::Own(_)),
         // The operators' own workspace: its owners have the owner console.
         "console": config.var("ORTUS_HOSTED_CONSOLE_HERE").is_some(),
+        // Where hosted Ortus signs people up: the website then shows the
+        // plans and prices with a link there (off unless set).
+        "hosted_signup_url": config.var("ORTUS_SITE_SIGNUP_URL"),
     })))
 }
 

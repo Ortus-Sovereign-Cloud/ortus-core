@@ -469,3 +469,57 @@ fn a_workspace_has_its_plans_limits() {
     drop(alpha);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A suspended workspace does no work: closed, it is never woken, so the
+/// mail in its outbox does not leave until it is active again.
+#[test]
+fn a_suspended_workspace_is_never_woken() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (_, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    // Work waiting: due at once.
+    rt.block_on(ortus_core::jobs::enqueue(
+        alpha.store.as_ref(),
+        &ortus_core::jobs::NewJob {
+            id: "outbox",
+            kind: "core.test-send",
+            payload: "{}",
+            run_at: 10,
+            max_attempts: 1,
+        },
+        1,
+    ))
+    .unwrap();
+    drop(alpha);
+    let closed = workspaces.close_idle(i64::MAX);
+    rt.block_on(workspaces.plan_wakes(closed, 5));
+    rt.block_on(workspaces.directory().set_suspended("alpha", true))
+        .unwrap();
+    assert_eq!(
+        0,
+        rt.block_on(workspaces.wake_due(1_000_000, 900_000, 50))
+            .unwrap()
+    );
+    assert_eq!(0, workspaces.open_count(), "it stays closed");
+    rt.block_on(workspaces.directory().set_suspended("alpha", false))
+        .unwrap();
+    assert_eq!(
+        1,
+        rt.block_on(workspaces.wake_due(1_000_000, 900_000, 50))
+            .unwrap(),
+        "active again: woken for its work"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}

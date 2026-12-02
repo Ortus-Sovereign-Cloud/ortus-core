@@ -257,6 +257,11 @@ export class OrtusWebsite extends LitElement {
         grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
         gap: 16px;
       }
+      .price {
+        font-size: 20px;
+        font-weight: 600;
+        color: var(--ortus-text);
+      }
       .card {
         padding: 24px;
         border-radius: 16px;
@@ -372,6 +377,8 @@ export class OrtusWebsite extends LitElement {
 
   private readonly localize = new LocalizeController(this);
   @property({ type: Boolean }) signupOpen = false;
+  /** Hosted Ortus's sign-up page: when set, the plans and prices show. */
+  @property({ attribute: false }) hostedSignup: string | null = null;
   private observer: IntersectionObserver | undefined;
 
   override updated(): void {
@@ -407,6 +414,30 @@ export class OrtusWebsite extends LitElement {
       : html`<a class="button primary" href="/sign-in">${t(this.localize, "site.signIn")}</a>`;
   }
 
+  /** The plans of hosted Ortus, with the way to sign up. */
+  private pricing(signup: string) {
+    const plans: [MessageKey, MessageKey, MessageKey][] = [
+      ["pricing.free", "pricing.freePrice", "pricing.freeText"],
+      ["pricing.team", "pricing.teamPrice", "pricing.teamText"],
+      ["pricing.organisation", "pricing.organisationPrice", "pricing.organisationText"],
+    ];
+    return html`<section id="pricing" class="reveal">
+      <h2>${t(this.localize, "pricing.title")}</h2>
+      <p class="lead">${t(this.localize, "pricing.lead")}</p>
+      <div class="grid">
+        ${plans.map(
+          ([name, price, text]) => html`<div class="card">
+            <h3>${t(this.localize, name)}</h3>
+            <p class="price">${t(this.localize, price)}</p>
+            <p>${t(this.localize, text)}</p>
+          </div>`,
+        )}
+      </div>
+      <p>${t(this.localize, "pricing.storage")}</p>
+      <div class="cta"><a class="button primary" href=${signup}>${t(this.localize, "pricing.signUp")}</a></div>
+    </section>`;
+  }
+
   override render() {
     const lang = this.localize.lang.split("-")[0];
     const tagline = t(this.localize, "site.tagline");
@@ -417,6 +448,7 @@ export class OrtusWebsite extends LitElement {
         <div class="links">
           <a href="#inside">${t(this.localize, "site.navInside")}</a>
           <a href="#install">${t(this.localize, "site.navInstall")}</a>
+          ${this.hostedSignup ? html`<a href="#pricing">${t(this.localize, "pricing.nav")}</a>` : nothing}
           <a href="#faq">${t(this.localize, "site.navFaq")}</a>
         </div>
         <select aria-label=${t(this.localize, "language.label")} @change=${(e: Event) => setLocale((e.target as HTMLSelectElement).value)}>
@@ -465,6 +497,7 @@ export class OrtusWebsite extends LitElement {
             )}
           </div>
         </section>
+        ${this.hostedSignup ? this.pricing(this.hostedSignup) : nothing}
         <section id="faq" class="reveal">
           <h2>${t(this.localize, "site.faqTitle")}</h2>
           <dl>

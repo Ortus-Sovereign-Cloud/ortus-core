@@ -51,3 +51,14 @@ test.describe("a visitor", () => {
     expect(wide).toBe(false);
   });
 });
+
+test("the plans and prices show, with the way to sign up", async ({ browser }) => {
+  const page = await (await browser.newContext({ storageState: { cookies: [], origins: [] } })).newPage();
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: en["pricing.title"] })).toBeVisible();
+  for (const plan of ["pricing.free", "pricing.team", "pricing.organisation"] as const) {
+    await expect(page.getByRole("heading", { name: en[plan], exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole("link", { name: en["pricing.signUp"] })).toHaveAttribute("href", /^http:\/\/app\.localhost:\d+\/$/);
+  await page.context().close();
+});

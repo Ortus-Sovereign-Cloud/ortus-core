@@ -21,7 +21,7 @@ type View =
   | { kind: "sign-up" }
   | { kind: "terms" }
   | { kind: "notice"; page: "privacy" | "support" }
-  | { kind: "website"; signupOpen: boolean }
+  | { kind: "website"; signupOpen: boolean; hostedSignup: string | null }
   | { kind: "app"; me: Me }
   | { kind: "accept" }
   | { kind: "relay" }
@@ -119,7 +119,7 @@ export class OrtusRoot extends LitElement {
     // With the website on (the demo), visitors always get the website at
     // the root; the setup page is reached through its link only.
     if (about?.website) {
-      this.view = { kind: "website", signupOpen: about.signup_open };
+      this.view = { kind: "website", signupOpen: about.signup_open, hostedSignup: about.hosted_signup_url ?? null };
     } else if (needed) {
       history.replaceState(null, "", "/setup");
       this.view = { kind: "setup" };
@@ -155,6 +155,7 @@ export class OrtusRoot extends LitElement {
       case "website":
         return html`<ortus-website
           .signupOpen=${this.view.signupOpen}
+          .hostedSignup=${this.view.hostedSignup}
         ></ortus-website>`;
       case "app":
         return html`<ortus-shell .me=${this.view.me}></ortus-shell>`;
