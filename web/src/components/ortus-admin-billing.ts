@@ -16,6 +16,8 @@ interface Billing {
   status: string | null;
   interval: string | null;
   period_end: number | null;
+  cancel_at: number | null;
+  storage_blocks: number;
   can_buy: boolean;
   unlimited: boolean;
 }
@@ -87,6 +89,7 @@ export class OrtusAdminBilling extends LitElement {
   @state() private error: MessageKey | undefined;
   @state() private busy = false;
   @state() private saved = false;
+  @state() private storageSaved = false;
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -134,6 +137,25 @@ export class OrtusAdminBilling extends LitElement {
     }
   }
 
+  /** Storage on a running subscription: more at once, fewer from the renewal. */
+  private async storage(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const blocks = Number(
+      new FormData(event.target as HTMLFormElement).get("blocks"),
+    );
+    this.error = undefined;
+    this.storageSaved = false;
+    this.busy = true;
+    try {
+      await call("POST", "/workspace/billing/storage", { blocks });
+      this.storageSaved = true;
+    } catch {
+      this.error = "billing.failed";
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private buy(event: SubmitEvent): void {
     event.preventDefault();
     const form = new FormData(event.target as HTMLFormElement);
@@ -161,7 +183,7 @@ export class OrtusAdminBilling extends LitElement {
         : "console.free";
     return html`
       <h1>${t(this.localize, "billing.title")}</h1>
-      ${bought ? html`<p class="banner" role="status">${t(this.localize, "billing.thanks")}</p>` : nothing}
+      ${bought ? html`<p class="banner" role="status">${t(this.localize, b.plan === "team" ? "billing.activeNow" : "billing.thanks")}</p>` : nothing}
       ${b.status === "past_due" ? html`<p class="banner" role="alert">${t(this.localize, "billing.pastDue")}</p>` : nothing}
       <dl>
         <dt>${t(this.localize, "console.plan")}</dt>
@@ -173,10 +195,10 @@ export class OrtusAdminBilling extends LitElement {
         <dt>${t(this.localize, "console.storage")}</dt>
         <dd>${this.gb(b.stored_bytes)} / ${this.gb(b.storage_bytes)}</dd>
         ${
-          b.period_end
-            ? html`<dt>${t(this.localize, "billing.renews")}</dt>
+          b.cancel_at || b.period_end
+            ? html`<dt>${t(this.localize, b.cancel_at ? "billing.ends" : "billing.renews")}</dt>
                 <dd>
-                  ${new Date(b.period_end).toLocaleDateString(this.localize.lang)}
+                  ${new Date(b.cancel_at ?? b.period_end ?? 0).toLocaleDateString(this.localize.lang)}
                 </dd>`
             : nothing
         }
@@ -212,7 +234,27 @@ export class OrtusAdminBilling extends LitElement {
                           ${t(this.localize, "billing.saveSeats")}
                         </button>
                       </form>
-                      ${this.saved ? html`<p class="status" role="status">${t(this.localize, "billing.seatsSaved")}</p>` : nothing}`
+                      ${this.saved ? html`<p class="status" role="status">${t(this.localize, "billing.seatsSaved")}</p>` : nothing}
+                      <form @submit=${this.storage}>
+                        <span class="seats">
+                          <label for="billing-blocks"
+                            >${t(this.localize, "billing.storageBlocks")}</label
+                          >
+                          <input
+                            id="billing-blocks"
+                            name="blocks"
+                            type="number"
+                            min="0"
+                            max="1000"
+                            .value=${String(b.storage_blocks)}
+                            required
+                          />
+                        </span>
+                        <button class="button primary" ?disabled=${this.busy}>
+                          ${t(this.localize, "billing.saveStorage")}
+                        </button>
+                      </form>
+                      ${this.storageSaved ? html`<p class="status" role="status">${t(this.localize, "billing.storageSaved")}</p>` : nothing}`
                   : b.can_buy
                     ? html`<form @submit=${this.buy}>
                         <fieldset>

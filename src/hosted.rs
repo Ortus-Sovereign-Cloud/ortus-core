@@ -132,6 +132,7 @@ const DIRECTORY_SCHEMA: crate::storage::Schema = crate::storage::Schema {
             )",
         },
         crate::hosted_billing::MIGRATION,
+        crate::hosted_billing::MIGRATION_CANCEL_AT,
     ],
 };
 
@@ -419,7 +420,7 @@ impl Directory {
         let rows = self
             .store
             .query(
-                "SELECT customer, subscription, status, interval, period_end FROM hosted_billing WHERE id = $1",
+                "SELECT customer, subscription, status, interval, period_end, cancel_at FROM hosted_billing WHERE id = $1",
                 &[id.into()],
             )
             .await
@@ -430,6 +431,7 @@ impl Directory {
             status: r.text(2).unwrap_or_default().to_string(),
             interval: r.text(3).map(str::to_string),
             period_end: r.int(4),
+            cancel_at: r.int(5),
         }))
     }
 
@@ -479,6 +481,7 @@ impl Directory {
         status: &str,
         interval: Option<&str>,
         period_end: Option<i64>,
+        cancel_at: Option<i64>,
         created: i64,
         now_ms: i64,
     ) -> Result<bool, String> {
@@ -492,8 +495,8 @@ impl Directory {
         let n = self
             .store
             .execute(
-                "UPDATE hosted_billing SET customer = COALESCE($2, customer), subscription = $3, status = $4, interval = $5, period_end = $6, last_event = $7, updated_at = $8 WHERE id = $1 AND last_event <= $7",
-                &[id.into(), customer.into(), subscription.into(), status.into(), interval.into(), period_end.into(), created.into(), now_ms.into()],
+                "UPDATE hosted_billing SET customer = COALESCE($2, customer), subscription = $3, status = $4, interval = $5, period_end = $6, last_event = $7, updated_at = $8, cancel_at = $9 WHERE id = $1 AND last_event <= $7",
+                &[id.into(), customer.into(), subscription.into(), status.into(), interval.into(), period_end.into(), created.into(), now_ms.into(), cancel_at.into()],
             )
             .await
             .map_err(|e| e.to_string())?;

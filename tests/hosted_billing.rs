@@ -57,7 +57,10 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
             } else if first.starts_with("POST /v1/checkout/sessions") {
                 json!({"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"})
             } else if first.starts_with("GET /v1/subscriptions/sub_1") {
-                json!({"id": "sub_1", "items": {"data": [{"id": "si_1", "quantity": 5}]}})
+                json!({"id": "sub_1", "items": {"data": [
+                    {"id": "si_storage", "quantity": 2, "price": {"lookup_key": "ortus_storage_50gb_monthly"}},
+                    {"id": "si_1", "quantity": 5, "price": {"lookup_key": "ortus_team_monthly"}}
+                ]}})
             } else if first.starts_with("POST /v1/subscriptions/sub_1") {
                 json!({"id": "sub_1"})
             } else if first.starts_with("POST /v1/billing_portal/sessions") {
@@ -348,6 +351,63 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         sent.contains("proration_behavior=none"),
         "fewer: from the next renewal"
     );
+
+    // Storage on a running subscription: the storage item (found by its
+    // price, wherever it is), more at once, none removes it.
+    let last_change = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|r| r.starts_with("POST /v1/subscriptions/sub_1"))
+            .cloned()
+            .unwrap()
+    };
+    let more = owner_call(
+        "POST",
+        &owner,
+        "/api/v1/workspace/billing/storage",
+        r#"{"blocks":3}"#,
+    );
+    assert_eq!(200, more.status(), "{}", more.body_text());
+    let sent = last_change();
+    for part in [
+        "items%5B0%5D%5Bid%5D=si_storage",
+        "items%5B0%5D%5Bquantity%5D=3",
+        "proration_behavior=always_invoice",
+    ] {
+        assert!(sent.contains(part), "{part} in {sent}");
+    }
+    owner_call(
+        "POST",
+        &owner,
+        "/api/v1/workspace/billing/storage",
+        r#"{"blocks":0}"#,
+    );
+    let sent = last_change();
+    assert!(
+        sent.contains("items%5B0%5D%5Bdeleted%5D=true") && sent.contains("proration_behavior=none"),
+        "{sent}"
+    );
+    assert_eq!(
+        400,
+        owner_call(
+            "POST",
+            &owner,
+            "/api/v1/workspace/billing/storage",
+            r#"{"blocks":-1}"#
+        )
+        .status()
+    );
+
+    // Cancelled for the end of the period: the plan stays, and says when it ends.
+    let mut later = subscription("active", 3);
+    later["cancel_at_period_end"] = json!(true);
+    let ending = event("evt_6b", "customer.subscription.updated", 350, later);
+    assert_eq!("team", outcome(deliver(&ending, true)));
+    let status = json_of(&owner_call("GET", &owner, "/api/v1/workspace/billing", ""));
+    assert_eq!(status["period_end"], status["cancel_at"], "{status}");
+    assert_eq!("team", status["plan"]);
 
     // The portal for card, invoices and cancelling.
     let portal = owner_call("POST", &owner, "/api/v1/workspace/billing/portal", "{}");

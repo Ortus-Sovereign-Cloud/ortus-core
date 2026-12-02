@@ -7,7 +7,8 @@
 //!   (plan, seats used and bought, status), `POST .../billing/checkout`
 //!   (`{interval: month|year, seats}`: a Stripe Checkout Session for Team),
 //!   `POST .../billing/portal` (Stripe's customer portal: card, invoices,
-//!   cancel), `POST .../billing/seats` (`{seats}`: more invoiced at once,
+//!   cancel), `POST .../billing/storage` (`{blocks}` of 50 GB on top of a
+//!   running subscription), `POST .../billing/seats` (`{seats}`: more invoiced at once,
 //!   fewer from the next renewal; never below the seats in use).
 //! - Stripe, at the front: `POST /api/v1/hosted/billing/stripe`. The
 //!   signature (`Stripe-Signature`, HMAC-SHA256 of `"<t>.<body>"`, `t`
@@ -54,6 +55,13 @@ pub(crate) const MIGRATION: Migration = Migration {
         outcome TEXT NOT NULL,
         received_at BIGINT NOT NULL
     )",
+};
+
+/// When a cancelled subscription ends (it keeps its plan until then).
+pub(crate) const MIGRATION_CANCEL_AT: Migration = Migration {
+    version: 6,
+    name: "billing: when a cancelled subscription ends",
+    sql: "ALTER TABLE hosted_billing ADD COLUMN cancel_at BIGINT",
 };
 
 /// Where an owner manages billing, on the workspace's own address.
@@ -253,6 +261,8 @@ async fn owner_call(
                 "status": billing.as_ref().map(|b| b.status.clone()),
                 "interval": billing.as_ref().and_then(|b| b.interval.clone()),
                 "period_end": billing.as_ref().and_then(|b| b.period_end),
+                "cancel_at": billing.as_ref().and_then(|b| b.cancel_at),
+                "storage_blocks": plan.storage_addon_gb / 50,
                 "can_buy": stripe(workspaces).is_some(),
                 "unlimited": limits.is_unlimited(),
             })))
@@ -349,13 +359,13 @@ async fn owner_call(
             let current = stripe
                 .call("GET", &format!("/v1/subscriptions/{subscription}"), &[])
                 .await?;
-            let item = current["items"]["data"][0]["id"]
+            let team = item_of(&current, |k| k.starts_with("ortus_team"))
+                .ok_or_else(ApiError::internal)?;
+            let item = team["id"]
                 .as_str()
                 .ok_or_else(ApiError::internal)?
                 .to_string();
-            let had = current["items"]["data"][0]["quantity"]
-                .as_i64()
-                .unwrap_or(0);
+            let had = team["quantity"].as_i64().unwrap_or(0);
             // More seats are invoiced at once (prorated); fewer take effect
             // with no credit, the lower price from the next renewal.
             let proration = if input.seats > had {
@@ -375,6 +385,68 @@ async fn owner_call(
                 )
                 .await?;
             Ok(ok(&json!({ "seats": input.seats })))
+        }
+        // Storage on top of a running subscription, in blocks of 50 GB:
+        // more invoiced at once (prorated), fewer or none from the renewal.
+        ("POST", "/storage") => {
+            #[derive(Deserialize)]
+            struct Storage {
+                blocks: i64,
+            }
+            let input: Storage = crate::api::body(request)?;
+            if !(0..=1000).contains(&input.blocks) {
+                return Err(ApiError::bad_request("From 0 to 1,000 blocks of storage."));
+            }
+            let stripe = stripe(workspaces).ok_or_else(off)?;
+            let subscription = directory
+                .billing(&id)
+                .await
+                .map_err(internal)?
+                .filter(|b| PAYING.contains(&b.status.as_str()))
+                .and_then(|b| b.subscription)
+                .ok_or_else(|| {
+                    error(
+                        409,
+                        "no_subscription",
+                        "This workspace has no subscription to change: buy Team first.",
+                    )
+                })?;
+            let current = stripe
+                .call("GET", &format!("/v1/subscriptions/{subscription}"), &[])
+                .await?;
+            let existing = item_of(&current, |k| k == STORAGE_PRICE);
+            let had = existing
+                .as_ref()
+                .and_then(|i| i["quantity"].as_i64())
+                .unwrap_or(0);
+            let proration = if input.blocks > had {
+                "always_invoice"
+            } else {
+                "none"
+            };
+            let mut form = vec![("proration_behavior".to_string(), proration.to_string())];
+            match (
+                existing.and_then(|i| i["id"].as_str().map(str::to_string)),
+                input.blocks,
+            ) {
+                (None, 0) => return Ok(ok(&json!({ "blocks": 0 }))),
+                (Some(item), 0) => {
+                    form.push(("items[0][id]".into(), item));
+                    form.push(("items[0][deleted]".into(), "true".into()));
+                }
+                (Some(item), n) => {
+                    form.push(("items[0][id]".into(), item));
+                    form.push(("items[0][quantity]".into(), n.to_string()));
+                }
+                (None, n) => {
+                    form.push(("items[0][price]".into(), stripe.price(STORAGE_PRICE).await?));
+                    form.push(("items[0][quantity]".into(), n.to_string()));
+                }
+            }
+            stripe
+                .call("POST", &format!("/v1/subscriptions/{subscription}"), &form)
+                .await?;
+            Ok(ok(&json!({ "blocks": input.blocks })))
         }
         ("POST", "/portal") => {
             let stripe = stripe(workspaces).ok_or_else(off)?;
@@ -404,6 +476,15 @@ async fn owner_call(
         }
         _ => Err(ApiError::not_found("There is nothing here.")),
     }
+}
+
+/// The subscription item whose price's lookup key matches.
+fn item_of(subscription: &Value, key: impl Fn(&str) -> bool) -> Option<Value> {
+    subscription["items"]["data"]
+        .as_array()?
+        .iter()
+        .find(|i| i["price"]["lookup_key"].as_str().is_some_and(&key))
+        .cloned()
 }
 
 fn internal(e: String) -> ApiError {
@@ -587,6 +668,13 @@ async fn apply(
                 .as_i64()
                 .or(object["current_period_end"].as_i64())
                 .map(|s| s * 1000);
+            // Cancelled for later: it ends then (keeping its plan till then).
+            let cancel_at = object["cancel_at"].as_i64().map(|s| s * 1000).or_else(|| {
+                object["cancel_at_period_end"]
+                    .as_bool()
+                    .filter(|c| *c)
+                    .and(period_end)
+            });
             if !directory
                 .subscription_update(
                     &ws,
@@ -595,6 +683,7 @@ async fn apply(
                     status,
                     interval,
                     period_end,
+                    cancel_at,
                     created,
                     now_ms(),
                 )
@@ -655,4 +744,6 @@ pub struct Billing {
     pub status: String,
     pub interval: Option<String>,
     pub period_end: Option<i64>,
+    /// When a cancelled subscription ends (ms).
+    pub cancel_at: Option<i64>,
 }
