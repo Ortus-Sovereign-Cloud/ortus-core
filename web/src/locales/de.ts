@@ -479,6 +479,7 @@ const de: Messages = {
   "signUp.acceptTerms": "Akzeptieren Sie die Bedingungen, um sich zu registrieren.",
   "signUp.closed": "Die Registrierung ist hier nicht offen.",
   "signUp.failed": "Etwas ist schiefgelaufen. Versuchen Sie es erneut.",
+  "billing.storageBlocks": "Mehr Speicher (Blöcke zu 50 GB, je 5 € im Monat)",
   "pricing.nav": "Preise",
   "pricing.title": "Für Sie gehostet oder selbst betrieben",
   "pricing.lead": "Betreiben Sie Ortus selbst kostenlos, oder lassen Sie uns einen Arbeitsbereich für Sie in der EU hosten. Preise ohne MwSt., die Stripe an der Kasse hinzufügt.",

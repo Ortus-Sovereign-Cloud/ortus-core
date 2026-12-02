@@ -479,6 +479,7 @@ const pl: Messages = {
   "signUp.acceptTerms": "Aby założyć konto, zaakceptuj warunki.",
   "signUp.closed": "Rejestracja nie jest tu otwarta.",
   "signUp.failed": "Coś poszło nie tak. Spróbuj ponownie.",
+  "billing.storageBlocks": "Więcej miejsca (bloki po 50 GB, 5 € miesięcznie każdy)",
   "pricing.nav": "Cennik",
   "pricing.title": "Hostowane dla Ciebie albo uruchamiane samodzielnie",
   "pricing.lead": "Uruchom Ortus samodzielnie za darmo albo pozwól nam hostować przestrzeń w UE. Ceny nie zawierają VAT, który Stripe dolicza przy płatności.",

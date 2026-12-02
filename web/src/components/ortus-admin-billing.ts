@@ -140,6 +140,7 @@ export class OrtusAdminBilling extends LitElement {
     void this.go("/workspace/billing/checkout", {
       interval: String(form.get("interval")),
       seats: Number(form.get("seats")),
+      storage_blocks: Number(form.get("storage") || 0),
     });
   }
 
@@ -247,6 +248,19 @@ export class OrtusAdminBilling extends LitElement {
                             min=${Math.max(1, b.seats_used)}
                             .value=${String(Math.max(b.seats_bought, b.seats_used, 1))}
                             required
+                          />
+                        </span>
+                        <span class="seats">
+                          <label for="billing-storage"
+                            >${t(this.localize, "billing.storageBlocks")}</label
+                          >
+                          <input
+                            id="billing-storage"
+                            name="storage"
+                            type="number"
+                            min="0"
+                            max="1000"
+                            value="0"
                           />
                         </span>
                         <button class="button primary" ?disabled=${this.busy}>

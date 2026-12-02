@@ -50,7 +50,9 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
             let text = String::from_utf8_lossy(&buf).to_string();
             let first = text.lines().next().unwrap_or_default().to_string();
             log.lock().unwrap().push(text.clone());
-            let answer = if first.starts_with("GET /v1/prices") {
+            let answer = if first.starts_with("GET /v1/prices") && first.contains("storage") {
+                json!({"data": [{"id": "price_storage_50"}]})
+            } else if first.starts_with("GET /v1/prices") {
                 json!({"data": [{"id": "price_team_month"}]})
             } else if first.starts_with("POST /v1/checkout/sessions") {
                 json!({"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"})
@@ -191,7 +193,7 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         "POST",
         &owner,
         "/api/v1/workspace/billing/checkout",
-        r#"{"interval":"month","seats":3}"#,
+        r#"{"interval":"month","seats":3,"storage_blocks":2}"#,
     );
     assert_eq!(200, made.status(), "{}", made.body_text());
     assert_eq!("https://checkout.stripe.test/cs_1", json_of(&made)["url"]);
@@ -207,6 +209,8 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         "managed_payments%5Benabled%5D=true",
         "line_items%5B0%5D%5Bprice%5D=price_team_month",
         "line_items%5B0%5D%5Bquantity%5D=3",
+        "line_items%5B1%5D%5Bprice%5D=price_storage_50",
+        "line_items%5B1%5D%5Bquantity%5D=2",
         &format!("client_reference_id={}", ws.id),
         "Bearer sk_test_fake",
     ] {
@@ -217,7 +221,10 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
     let event = |id: &str, kind: &str, created: i64, object: Value| json!({"id": id, "type": kind, "created": created, "livemode": false, "data": {"object": object}});
     let subscription = |status: &str, quantity: i64| {
         json!({"id": "sub_1", "customer": "cus_1", "status": status, "metadata": {"workspace": ws.id},
-               "items": {"data": [{"quantity": quantity, "current_period_end": 1_900_000_000, "price": {"recurring": {"interval": "month"}}}]}})
+        "items": {"data": [
+            {"quantity": quantity, "current_period_end": 1_900_000_000, "price": {"lookup_key": "ortus_team_monthly", "recurring": {"interval": "month"}}},
+            {"quantity": 2, "price": {"lookup_key": "ortus_storage_50gb_monthly", "recurring": {"interval": "month"}}}
+        ]}})
     };
     let completed = event(
         "evt_1",
@@ -242,6 +249,12 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         ("team", Some(3)),
         (alpha.limits().plan.as_str(), alpha.limits().seats),
         "at once"
+    );
+    let gb = 1024 * 1024 * 1024i64;
+    assert_eq!(
+        Some((20 * 3 + 100) * gb),
+        alpha.limits().storage_bytes,
+        "20 GB a seat and two blocks of 50 GB"
     );
     assert_eq!("duplicate", outcome(deliver(&active, true)));
     let older = event(

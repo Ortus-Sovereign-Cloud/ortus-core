@@ -18,7 +18,8 @@
 //! Settings: `ORTUS_HOSTED_STRIPE_KEY` (secret or restricted key),
 //! `ORTUS_HOSTED_STRIPE_WEBHOOK_SECRET`, `ORTUS_HOSTED_STRIPE_LIVE=1` for
 //! live mode (test mode otherwise), `ORTUS_HOSTED_STRIPE_API` (tests).
-//! Prices are found by lookup key: `ortus_team_monthly`, `ortus_team_yearly`.
+//! Prices are found by lookup key: `ortus_team_monthly`, `ortus_team_yearly`,
+//! and `ortus_storage_50gb_monthly` for storage on top (€5 per 50 GB).
 
 use std::sync::Arc;
 
@@ -59,6 +60,9 @@ pub(crate) const MIGRATION: Migration = Migration {
 pub const OWNER_PREFIX: &str = "/api/v1/workspace/billing";
 /// Where Stripe sends events, at the front.
 pub const WEBHOOK_PATH: &str = "/api/v1/hosted/billing/stripe";
+
+/// The price of 50 GB more storage a month, by lookup key.
+const STORAGE_PRICE: &str = "ortus_storage_50gb_monthly";
 
 /// Statuses under which a subscription keeps its plan.
 const PAYING: &[&str] = &["active", "trialing", "past_due"];
@@ -258,6 +262,9 @@ async fn owner_call(
             struct Buy {
                 interval: String,
                 seats: i64,
+                /// Storage on top, in blocks of 50 GB (monthly).
+                #[serde(default)]
+                storage_blocks: i64,
             }
             let input: Buy = crate::api::body(request)?;
             let stripe = stripe(workspaces).ok_or_else(off)?;
@@ -288,6 +295,17 @@ async fn owner_call(
                 ("success_url".into(), format!("{back}?bought")),
                 ("cancel_url".into(), back),
             ];
+            if input.storage_blocks > 0 {
+                if input.storage_blocks > 1000 {
+                    return Err(ApiError::bad_request("At most 1,000 blocks of storage."));
+                }
+                let storage = stripe.price(STORAGE_PRICE).await?;
+                form.push(("line_items[1][price]".into(), storage));
+                form.push((
+                    "line_items[1][quantity]".into(),
+                    input.storage_blocks.to_string(),
+                ));
+            }
             if let Some(customer) = directory
                 .billing(&id)
                 .await
@@ -537,8 +555,33 @@ async fn apply(
                 "customer.subscription.paused" => "paused",
                 _ => object["status"].as_str().unwrap_or("incomplete"),
             };
-            let item = &object["items"]["data"][0];
+            // The Team price's quantity is the seats; the storage price's,
+            // blocks of 50 GB on top.
+            let items = object["items"]["data"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let by_key = |key: &str| {
+                items
+                    .iter()
+                    .find(|i| i["price"]["lookup_key"].as_str() == Some(key))
+                    .cloned()
+            };
+            let item = items
+                .iter()
+                .find(|i| {
+                    i["price"]["lookup_key"]
+                        .as_str()
+                        .is_some_and(|k| k.starts_with("ortus_team"))
+                })
+                .cloned()
+                .unwrap_or_else(|| object["items"]["data"][0].clone());
+            let item = &item;
             let seats = item["quantity"].as_i64().unwrap_or(1);
+            let storage_gb = by_key(STORAGE_PRICE)
+                .and_then(|i| i["quantity"].as_i64())
+                .unwrap_or(0)
+                * 50;
             let interval = item["price"]["recurring"]["interval"].as_str();
             let period_end = item["current_period_end"]
                 .as_i64()
@@ -560,13 +603,12 @@ async fn apply(
                 return directory.outcome(id, "stale").await.map(|_| "stale");
             }
             let paying = PAYING.contains(&status);
-            let plan = directory.plan(&ws).await?;
             directory
                 .set_plan_by_id(
                     &ws,
                     if paying { "team" } else { "free" },
                     if paying { seats } else { 0 },
-                    plan.storage_addon_gb,
+                    if paying { storage_gb } else { 0 },
                 )
                 .await?;
             workspaces.refresh_limits(&ws, now_ms()).await?;

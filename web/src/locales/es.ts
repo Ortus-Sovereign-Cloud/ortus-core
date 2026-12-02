@@ -480,6 +480,7 @@ const es: Messages = {
   "signUp.acceptTerms": "Acepte las condiciones para registrarse.",
   "signUp.closed": "El registro no está abierto aquí.",
   "signUp.failed": "Algo ha fallado. Inténtelo de nuevo.",
+  "billing.storageBlocks": "Más almacenamiento (bloques de 50 GB, 5 € al mes cada uno)",
   "pricing.nav": "Precios",
   "pricing.title": "Alojado para usted, o para ejecutarlo usted mismo",
   "pricing.lead": "Ejecute Ortus usted mismo gratis, o déjenos alojarle un espacio en la UE. Precios sin IVA, que Stripe añade al pagar.",

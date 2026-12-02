@@ -479,6 +479,7 @@ const fr: Messages = {
   "signUp.acceptTerms": "Acceptez les conditions pour vous inscrire.",
   "signUp.closed": "L’inscription n’est pas ouverte ici.",
   "signUp.failed": "Une erreur s’est produite. Réessayez.",
+  "billing.storageBlocks": "Plus de stockage (blocs de 50 Go, 5 € par mois chacun)",
   "pricing.nav": "Tarifs",
   "pricing.title": "Hébergé pour vous, ou à faire tourner vous-même",
   "pricing.lead": "Faites tourner Ortus vous-même gratuitement, ou laissez-nous héberger un espace pour vous dans l’UE. Prix hors TVA, que Stripe ajoute au paiement.",

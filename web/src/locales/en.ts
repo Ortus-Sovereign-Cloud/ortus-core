@@ -480,6 +480,7 @@ const en = {
   "signUp.acceptTerms": "Accept the terms to sign up.",
   "signUp.closed": "Sign-up is not open here.",
   "signUp.failed": "Something went wrong. Try again.",
+  "billing.storageBlocks": "More storage (blocks of 50 GB, €5 a month each)",
   "pricing.nav": "Pricing",
   "pricing.title": "Hosted for you, or yours to run",
   "pricing.lead": "Run Ortus yourself for free, or let us host a workspace for you in the EU. Prices exclude VAT, which Stripe adds at checkout.",
