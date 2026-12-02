@@ -66,6 +66,12 @@ test("someone signs up for a workspace and lands in it as its owner", async ({
   await expect(page.getByText(en["hosted.nameFree"])).toBeVisible();
   // The mailbox follows the name until it is typed in.
   await expect(page.getByLabel(en["hosted.mailbox"])).toHaveValue("olena");
+  // Its address shows the workspace; an address pasted (or filled in by the
+  // browser) keeps only its mailbox part.
+  await expect(page.getByText(`@${workspace}.`)).toBeVisible();
+  await page.getByLabel(en["hosted.mailbox"]).fill(email);
+  await expect(page.getByLabel(en["hosted.mailbox"])).toHaveValue(`olena-${tag}`);
+  await page.getByLabel(en["hosted.mailbox"]).fill("olena");
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: en["signUp.submit"] }).click();
 

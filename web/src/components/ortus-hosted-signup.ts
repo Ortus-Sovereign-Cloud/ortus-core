@@ -31,6 +31,14 @@ const ERRORS: Record<string, MessageKey> = {
   signup_expired: "hosted.expired",
 };
 
+/**
+ * The mailbox part of what was typed: an address pasted or filled in by the
+ * browser ("olena@example.org") keeps only the part before the @.
+ */
+function localPart(value: string): string {
+  return (value.trim().split("@")[0] ?? "").toLowerCase();
+}
+
 /** A mailbox name from a person's name: "Olena Bondar" → "olena". */
 function mailboxFrom(name: string): string {
   return (
@@ -109,6 +117,8 @@ export class OrtusHostedSignup extends LitElement {
   @state() private error: MessageKey | undefined;
   @state() private busy: "" | "checking" | "sending" | "verifying" = "";
   private mailboxTouched = false;
+  /** The workspace name as typed: the mailbox's address shows it. */
+  @state() private workspaceName = "";
   private nameCheck = 0;
 
   override connectedCallback(): void {
@@ -123,6 +133,7 @@ export class OrtusHostedSignup extends LitElement {
 
   private async checkName(event: Event): Promise<void> {
     const name = (event.target as HTMLInputElement).value.trim().toLowerCase();
+    this.workspaceName = name;
     const mine = ++this.nameCheck;
     if (!name) {
       this.nameState = "unknown";
@@ -144,6 +155,13 @@ export class OrtusHostedSignup extends LitElement {
       mailbox.value = mailboxFrom((event.target as HTMLInputElement).value);
   }
 
+  /** Typed by the person: no longer suggested; an address keeps its mailbox part. */
+  private mailboxInput(event: Event): void {
+    this.mailboxTouched = true;
+    const input = event.target as HTMLInputElement;
+    if (input.value.includes("@")) input.value = localPart(input.value);
+  }
+
   private async submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const form = new FormData(event.target as HTMLFormElement);
@@ -162,7 +180,7 @@ export class OrtusHostedSignup extends LitElement {
           email: this.email,
           name: value("name"),
           workspace: value("workspace").toLowerCase(),
-          mailbox: value("mailbox").toLowerCase(),
+          mailbox: localPart(value("mailbox")),
           language: this.localize.lang,
           accept_terms: form.get("terms") === "on",
         });
@@ -299,12 +317,15 @@ export class OrtusHostedSignup extends LitElement {
                       name="mailbox"
                       required
                       maxlength="40"
+                      autocomplete="off"
                       autocapitalize="none"
                       spellcheck="false"
-                      @input=${() => (this.mailboxTouched = true)}
+                      data-1p-ignore
+                      data-lpignore="true"
+                      @input=${this.mailboxInput}
                     />
                     <span class="suffix" aria-hidden="true"
-                      >@…${this.domain}</span
+                      >@${this.workspaceName || "…"}.${this.domain}</span
                     >
                   </div>
                   <label class="check"
