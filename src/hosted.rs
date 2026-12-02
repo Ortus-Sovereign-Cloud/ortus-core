@@ -775,6 +775,11 @@ type WorkspaceApp = rust_web_server::middleware::WithMiddleware<
 /// A closed workspace is woken at least this often.
 const WAKE_AT_LATEST_MS: i64 = 60 * 60_000;
 
+/// A workspace nobody used since it last opened (it woke only for its own
+/// work) is woken again at least daily (its daily sweeps), not hourly:
+/// most free workspaces sleep most of the time.
+const DORMANT_WAKE_MS: i64 = 24 * 60 * 60_000;
+
 /// An open workspace.
 struct Open {
     instance: Arc<Instance>,
@@ -807,6 +812,8 @@ pub struct Workspaces {
     /// At most this many open at once: past it, the least recently used
     /// that no request holds are closed (memory, threads, open files).
     max_open: std::sync::atomic::AtomicUsize,
+    /// Workspaces a request (or their making) used since they last opened.
+    used: Mutex<std::collections::HashSet<String>>,
     /// Names this program's job runners (unique among programs on the
     /// same files).
     worker_name: String,
@@ -830,6 +837,7 @@ impl Workspaces {
             apps,
             open: Mutex::new(HashMap::new()),
             max_open: std::sync::atomic::AtomicUsize::new(MAX_OPEN),
+            used: Mutex::new(std::collections::HashSet::new()),
             worker_name: format!(
                 "hosted-{}-{}-{}",
                 std::env::var("HOSTNAME").unwrap_or_else(|_| "host".into()),
@@ -872,6 +880,7 @@ impl Workspaces {
     ) -> Result<(Workspace, Arc<Instance>), String> {
         let ws = self.directory.create(name, now_ms).await?;
         let instance = self.open_workspace(&ws, now_ms).await?;
+        self.mark_used(&ws.id);
         Ok((ws, instance))
     }
 
@@ -1055,6 +1064,13 @@ impl Workspaces {
         Ok(aside)
     }
 
+    fn mark_used(&self, id: &str) {
+        self.used
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.to_string());
+    }
+
     /// Closes the open workspace named `name` at once (suspended).
     pub fn close_by_name(&self, name: &str) {
         let suffix = format!("//{name}.{}", self.settings.domain);
@@ -1100,7 +1116,9 @@ impl Workspaces {
         if ws.state != "active" {
             return Ok(None);
         }
-        Ok(Some(self.opened(&ws, now_ms).await?))
+        let open = self.opened(&ws, now_ms).await?;
+        self.mark_used(&ws.id);
+        Ok(Some(open))
     }
 
     /// The workspace installation a host name serves, opened if it was
@@ -1132,7 +1150,8 @@ impl Workspaces {
     }
 
     /// Records when each closed workspace next has work: its first queued
-    /// job, and at the latest an hour from now (restore points, sweeps).
+    /// job, and at the latest an hour from now (restore points, sweeps) if
+    /// a request used it since it opened, else a day.
     pub async fn plan_wakes(&self, closed: Vec<(String, Arc<Instance>)>, now_ms: i64) -> usize {
         let n = closed.len();
         for (id, instance) in closed {
@@ -1157,9 +1176,19 @@ impl Workspaces {
                 .await
                 .ok()
                 .and_then(|rows| rows.first().and_then(|r| r.int(0)));
-            let at = next.map_or(now_ms + WAKE_AT_LATEST_MS, |t| {
-                t.min(now_ms + WAKE_AT_LATEST_MS)
-            });
+            // Used since it opened: a restore point within the hour.
+            let used = self
+                .used
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&id);
+            let latest = now_ms
+                + if used {
+                    WAKE_AT_LATEST_MS
+                } else {
+                    DORMANT_WAKE_MS
+                };
+            let at = next.map_or(latest, |t| t.min(latest));
             if let Err(e) = self.directory.set_wake(&id, at).await {
                 eprintln!("ortus: hosted: {id}: {e}");
             }

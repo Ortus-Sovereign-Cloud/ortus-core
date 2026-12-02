@@ -184,11 +184,29 @@ fn two_workspaces_in_one_program_never_see_each_other() {
         0,
         rt.block_on(workspaces.wake_due(5000, 900_000, 50)).unwrap()
     );
+    let later = 5000 + 3_600_000;
     assert_eq!(
         2,
-        rt.block_on(workspaces.wake_due(5000 + 3_600_000, 900_000, 50))
+        rt.block_on(workspaces.wake_due(later, 900_000, 50))
             .unwrap(),
-        "an hour later both, for the sweeps"
+        "an hour later both: each was used (made, opened by a request) before"
+    );
+    // Woken only for their own work, nobody using them: a day, not an
+    // hour, until they wake again (most free workspaces sleep).
+    let closed = workspaces.close_idle(i64::MAX);
+    rt.block_on(workspaces.plan_wakes(closed, later));
+    assert_eq!(
+        1,
+        rt.block_on(workspaces.wake_due(later + 3_600_000, 900_000, 50))
+            .unwrap(),
+        "within the hour only alpha, for its queued job; beta, unused, sleeps"
+    );
+    workspaces.close_idle(i64::MAX);
+    assert!(
+        rt.block_on(workspaces.wake_due(later + 24 * 3_600_000, 900_000, 50))
+            .unwrap()
+            >= 1,
+        "beta a day later, for its daily sweeps"
     );
     std::fs::remove_dir_all(&root).ok();
 }
