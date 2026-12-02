@@ -188,6 +188,12 @@ pub trait App: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// How many bytes the app keeps for everyone in this installation
+    /// (mail, files): counted against a hosted plan's storage.
+    fn stored_bytes<'a>(&'a self, _instance: &'a Instance) -> BoxFuture<'a, i64> {
+        Box::pin(async { 0 })
+    }
+
     /// A hosted workspace was just made, at `domain` (`name.ortus.cc`):
     /// what the app sets up for it (mail takes the domain as its own).
     fn workspace_created<'a>(

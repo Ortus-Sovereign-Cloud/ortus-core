@@ -56,6 +56,37 @@ pub async fn seats_full(
     Ok((seats_used(store).await? >= max).then_some(max))
 }
 
+/// Bytes everyone keeps, every app together.
+pub async fn stored_bytes(instance: &crate::instance::Instance) -> i64 {
+    let mut total = 0;
+    for app in &instance.apps {
+        total += app.stored_bytes(instance).await;
+    }
+    total
+}
+
+/// Whether `adding` more bytes fit in the workspace's storage (always,
+/// without a storage limit).
+pub async fn storage_fits(
+    instance: &std::sync::Arc<crate::instance::Instance>,
+    adding: i64,
+) -> bool {
+    match instance.limits().storage_bytes {
+        None => true,
+        Some(max) => stored_bytes(instance).await + adding <= max,
+    }
+}
+
+/// The answer when the workspace's storage is used up.
+pub fn storage_full_error(limits: &Limits) -> crate::api::ApiError {
+    let gb = limits.storage_bytes.unwrap_or(0) / GB;
+    crate::api::ApiError {
+        status: 403,
+        code: "storage_full",
+        message: format!("This workspace has used its {gb} GB. Delete files or upgrade."),
+    }
+}
+
 /// The answer when every seat is taken.
 pub fn seats_full_error(max: i64) -> crate::api::ApiError {
     crate::api::ApiError {
