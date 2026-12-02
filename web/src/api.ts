@@ -159,6 +159,49 @@ export async function verifySignUp(ticket: string, code: string): Promise<Me> {
   return call<Me>("POST", "/signup/verify", { ticket, code });
 }
 
+// Hosted sign-up, at app.<domain> (the front of hosted Ortus).
+
+export interface HostedAbout {
+  signup_open: boolean;
+  domain: string;
+  pow_bits: number;
+}
+
+export async function hostedAbout(): Promise<HostedAbout> {
+  return call<HostedAbout>("GET", "/hosted");
+}
+
+export async function hostedNameFree(name: string): Promise<{ valid: boolean; available: boolean }> {
+  return call("GET", `/hosted/names/${encodeURIComponent(name)}`);
+}
+
+export async function hostedChallenge(): Promise<{ id: string; salt: string; bits: number }> {
+  return call("POST", "/hosted/challenge", {});
+}
+
+export interface HostedSignUp {
+  challenge: string;
+  nonce: string;
+  email: string;
+  name: string;
+  workspace: string;
+  mailbox: string;
+  language: string;
+  accept_terms: boolean;
+}
+
+export async function hostedSignUp(form: HostedSignUp): Promise<string> {
+  return (await call<{ ticket: string }>("POST", "/hosted/signup", form)).ticket;
+}
+
+export async function hostedVerify(
+  ticket: string,
+  code: string,
+  workspace?: string,
+): Promise<{ workspace: string; address: string; url: string }> {
+  return call("POST", "/hosted/signup/verify", { ticket, code, workspace });
+}
+
 /** Records the app opened (or null for the app chooser). */
 export async function setPlace(app: string | null): Promise<void> {
   await call("PUT", "/me/place", { app });

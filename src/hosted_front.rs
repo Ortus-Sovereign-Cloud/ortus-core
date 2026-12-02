@@ -96,7 +96,7 @@ fn rules(workspaces: &Workspaces) -> Rules {
             .var("ORTUS_HOSTED_POW_BITS")
             .and_then(|v| v.parse().ok())
             .filter(|b| (0..=28).contains(b))
-            .unwrap_or(20),
+            .unwrap_or(18),
         per_day: base
             .var("ORTUS_HOSTED_SIGNUPS_PER_DAY")
             .and_then(|v| v.parse().ok())
@@ -178,6 +178,10 @@ pub async fn answer(
         .unwrap_or_default()
         .to_string();
     let method = request.method.to_ascii_uppercase();
+    // The page and its files, for the sign-up screen.
+    if method == "GET" && !path.starts_with("/api/") {
+        return crate::web::front(&request.request_uri);
+    }
     let result = match (method.as_str(), path.as_str()) {
         ("GET", "/api/v1/hosted") => about(workspaces),
         ("GET", p) if p.starts_with("/api/v1/hosted/names/") => {

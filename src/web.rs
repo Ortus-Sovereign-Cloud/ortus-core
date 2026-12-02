@@ -108,6 +108,24 @@ async fn page() -> Response {
     file("index.html", "no-cache").unwrap_or_else(not_found)
 }
 
+/// What the front of hosted Ortus (`app.<domain>`) serves of the web
+/// client: its own files, and the page for its few screens (sign-up and
+/// the terms). Nothing of any app.
+pub fn front(uri: &str) -> Response {
+    let path = uri.split(['?', '#']).next().unwrap_or("/");
+    if let Some(rest) = path.strip_prefix("/assets/") {
+        if rest.starts_with("apps/") {
+            return not_found();
+        }
+        return file(&format!("assets/{rest}"), cache_for(rest)).unwrap_or_else(not_found);
+    }
+    match path {
+        "/favicon.svg" => file("favicon.svg", "public, max-age=86400").unwrap_or_else(not_found),
+        "/" | "/terms" | "/privacy" => file("index.html", "no-cache").unwrap_or_else(not_found),
+        _ => not_found(),
+    }
+}
+
 /// Registers the web client on `app`: the core's screens, every app's
 /// screens, and the embedded files.
 pub fn register(

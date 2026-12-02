@@ -1,8 +1,9 @@
 import { LitElement, html } from "lit";
 import { customElement, state } from "lit/decorators.js";
-import { session, setupNeeded, site, type Me } from "../api.js";
+import { hostedAbout, session, setupNeeded, site, type Me } from "../api.js";
 import { startPreferences } from "../preferences.js";
 import "./ortus-accept.js";
+import "./ortus-hosted-signup.js";
 import "./ortus-relay.js";
 import "./ortus-web-ticket.js";
 import "./ortus-setup.js";
@@ -25,6 +26,7 @@ type View =
   | { kind: "accept" }
   | { kind: "relay" }
   | { kind: "web-ticket" }
+  | { kind: "hosted-signup" }
   | { kind: "public"; element: HTMLElement }
   | { kind: "failed" };
 
@@ -42,6 +44,14 @@ export class OrtusRoot extends LitElement {
   }
 
   private async decide(): Promise<void> {
+    // The front of hosted Ortus (app.<domain>): signing up for a workspace.
+    if (location.hostname.startsWith("app.") && location.pathname !== "/terms") {
+      const front = await hostedAbout().catch(() => undefined);
+      if (front) {
+        this.view = { kind: "hosted-signup" };
+        return;
+      }
+    }
     if (location.pathname === "/setup") {
       this.view = { kind: "setup" };
       return;
@@ -140,6 +150,8 @@ export class OrtusRoot extends LitElement {
         return html`<ortus-relay></ortus-relay>`;
       case "web-ticket":
         return html`<ortus-web-ticket></ortus-web-ticket>`;
+      case "hosted-signup":
+        return html`<ortus-hosted-signup></ortus-hosted-signup>`;
       case "website":
         return html`<ortus-website
           .signupOpen=${this.view.signupOpen}
