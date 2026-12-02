@@ -54,6 +54,10 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
                 json!({"data": [{"id": "price_team_month"}]})
             } else if first.starts_with("POST /v1/checkout/sessions") {
                 json!({"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"})
+            } else if first.starts_with("GET /v1/subscriptions/sub_1") {
+                json!({"id": "sub_1", "items": {"data": [{"id": "si_1", "quantity": 5}]}})
+            } else if first.starts_with("POST /v1/subscriptions/sub_1") {
+                json!({"id": "sub_1"})
             } else if first.starts_with("POST /v1/billing_portal/sessions") {
                 json!({"url": "https://billing.stripe.test/portal"})
             } else {
@@ -278,6 +282,58 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
     assert_eq!(
         "team", status["plan"],
         "the plan is kept while payment is retried"
+    );
+
+    // Seats: never below those in use; more are invoiced at once.
+    assert_eq!(
+        400,
+        owner_call(
+            "POST",
+            &owner,
+            "/api/v1/workspace/billing/seats",
+            r#"{"seats":1}"#
+        )
+        .status()
+    );
+    let more = owner_call(
+        "POST",
+        &owner,
+        "/api/v1/workspace/billing/seats",
+        r#"{"seats":8}"#,
+    );
+    assert_eq!(200, more.status(), "{}", more.body_text());
+    let sent = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("POST /v1/subscriptions/sub_1"))
+        .cloned()
+        .unwrap();
+    for part in [
+        "items%5B0%5D%5Bid%5D=si_1",
+        "items%5B0%5D%5Bquantity%5D=8",
+        "proration_behavior=always_invoice",
+    ] {
+        assert!(sent.contains(part), "{part} in {sent}");
+    }
+    owner_call(
+        "POST",
+        &owner,
+        "/api/v1/workspace/billing/seats",
+        r#"{"seats":3}"#,
+    );
+    let sent = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("POST /v1/subscriptions/sub_1"))
+        .cloned()
+        .unwrap();
+    assert!(
+        sent.contains("proration_behavior=none"),
+        "fewer: from the next renewal"
     );
 
     // The portal for card, invoices and cancelling.

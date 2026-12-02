@@ -480,6 +480,8 @@ const en = {
   "signUp.acceptTerms": "Accept the terms to sign up.",
   "signUp.closed": "Sign-up is not open here.",
   "signUp.failed": "Something went wrong. Try again.",
+  "billing.saveSeats": "Save seats",
+  "billing.seatsSaved": "Saved. More seats are charged now, pro rata; fewer apply from the next renewal.",
   "billing.title": "Plan and billing",
   "billing.thanks": "Thank you. Your plan changes as soon as the payment goes through.",
   "billing.pastDue": "The last payment failed. Update your card in Manage billing; your plan stays meanwhile.",

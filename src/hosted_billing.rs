@@ -7,7 +7,8 @@
 //!   (plan, seats used and bought, status), `POST .../billing/checkout`
 //!   (`{interval: month|year, seats}`: a Stripe Checkout Session for Team),
 //!   `POST .../billing/portal` (Stripe's customer portal: card, invoices,
-//!   cancel).
+//!   cancel), `POST .../billing/seats` (`{seats}`: more invoiced at once,
+//!   fewer from the next renewal; never below the seats in use).
 //! - Stripe, at the front: `POST /api/v1/hosted/billing/stripe`. The
 //!   signature (`Stripe-Signature`, HMAC-SHA256 of `"<t>.<body>"`, `t`
 //!   within five minutes) is checked before anything is parsed; events
@@ -300,6 +301,62 @@ async fn owner_call(
             let made = stripe.call("POST", "/v1/checkout/sessions", &form).await?;
             let url = made["url"].as_str().ok_or_else(ApiError::internal)?;
             Ok(ok(&json!({ "url": url })))
+        }
+        ("POST", "/seats") => {
+            #[derive(Deserialize)]
+            struct Seats {
+                seats: i64,
+            }
+            let input: Seats = crate::api::body(request)?;
+            let stripe = stripe(workspaces).ok_or_else(off)?;
+            let used = crate::plans::seats_used(instance.store.as_ref()).await?;
+            if input.seats < used.max(1) || input.seats > 10_000 {
+                return Err(error(
+                    400,
+                    "seats",
+                    &format!("Keep at least the {used} seats in use."),
+                ));
+            }
+            let billing = directory.billing(&id).await.map_err(internal)?;
+            let subscription = billing
+                .filter(|b| PAYING.contains(&b.status.as_str()))
+                .and_then(|b| b.subscription)
+                .ok_or_else(|| {
+                    error(
+                        409,
+                        "no_subscription",
+                        "This workspace has no subscription to change: buy Team first.",
+                    )
+                })?;
+            let current = stripe
+                .call("GET", &format!("/v1/subscriptions/{subscription}"), &[])
+                .await?;
+            let item = current["items"]["data"][0]["id"]
+                .as_str()
+                .ok_or_else(ApiError::internal)?
+                .to_string();
+            let had = current["items"]["data"][0]["quantity"]
+                .as_i64()
+                .unwrap_or(0);
+            // More seats are invoiced at once (prorated); fewer take effect
+            // with no credit, the lower price from the next renewal.
+            let proration = if input.seats > had {
+                "always_invoice"
+            } else {
+                "none"
+            };
+            stripe
+                .call(
+                    "POST",
+                    &format!("/v1/subscriptions/{subscription}"),
+                    &[
+                        ("items[0][id]".into(), item),
+                        ("items[0][quantity]".into(), input.seats.to_string()),
+                        ("proration_behavior".into(), proration.into()),
+                    ],
+                )
+                .await?;
+            Ok(ok(&json!({ "seats": input.seats })))
         }
         ("POST", "/portal") => {
             let stripe = stripe(workspaces).ok_or_else(off)?;

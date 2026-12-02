@@ -479,6 +479,8 @@ const fr: Messages = {
   "signUp.acceptTerms": "Acceptez les conditions pour vous inscrire.",
   "signUp.closed": "L’inscription n’est pas ouverte ici.",
   "signUp.failed": "Une erreur s’est produite. Réessayez.",
+  "billing.saveSeats": "Enregistrer les places",
+  "billing.seatsSaved": "Enregistré. Les places en plus sont facturées maintenant, au prorata ; les places en moins s’appliquent au prochain renouvellement.",
   "billing.title": "Offre et facturation",
   "billing.thanks": "Merci. Votre offre change dès que le paiement passe.",
   "billing.pastDue": "Le dernier paiement a échoué. Mettez à jour votre carte dans Gérer la facturation ; votre offre est conservée en attendant.",

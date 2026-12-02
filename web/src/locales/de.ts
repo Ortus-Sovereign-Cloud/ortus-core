@@ -479,6 +479,8 @@ const de: Messages = {
   "signUp.acceptTerms": "Akzeptieren Sie die Bedingungen, um sich zu registrieren.",
   "signUp.closed": "Die Registrierung ist hier nicht offen.",
   "signUp.failed": "Etwas ist schiefgelaufen. Versuchen Sie es erneut.",
+  "billing.saveSeats": "Plätze speichern",
+  "billing.seatsSaved": "Gespeichert. Mehr Plätze werden jetzt anteilig berechnet; weniger gelten ab der nächsten Verlängerung.",
   "billing.title": "Plan und Abrechnung",
   "billing.thanks": "Vielen Dank. Ihr Plan ändert sich, sobald die Zahlung durch ist.",
   "billing.pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter „Abrechnung verwalten“; Ihr Plan bleibt so lange bestehen.",

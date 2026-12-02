@@ -479,6 +479,8 @@ const pl: Messages = {
   "signUp.acceptTerms": "Aby założyć konto, zaakceptuj warunki.",
   "signUp.closed": "Rejestracja nie jest tu otwarta.",
   "signUp.failed": "Coś poszło nie tak. Spróbuj ponownie.",
+  "billing.saveSeats": "Zapisz miejsca",
+  "billing.seatsSaved": "Zapisano. Dodatkowe miejsca są rozliczane teraz, proporcjonalnie; mniej miejsc obowiązuje od następnego odnowienia.",
   "billing.title": "Plan i płatności",
   "billing.thanks": "Dziękujemy. Plan zmieni się, gdy płatność przejdzie.",
   "billing.pastDue": "Ostatnia płatność nie powiodła się. Zaktualizuj kartę w Zarządzaniu płatnościami; plan pozostaje do tego czasu.",

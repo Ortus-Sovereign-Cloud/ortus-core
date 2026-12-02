@@ -480,6 +480,8 @@ const it: Messages = {
   "signUp.acceptTerms": "Accetti le condizioni per registrarsi.",
   "signUp.closed": "La registrazione non è aperta qui.",
   "signUp.failed": "Qualcosa non ha funzionato. Riprovi.",
+  "billing.saveSeats": "Salva i posti",
+  "billing.seatsSaved": "Salvato. I posti in più si pagano ora, in proporzione; quelli in meno valgono dal prossimo rinnovo.",
   "billing.title": "Piano e fatturazione",
   "billing.thanks": "Grazie. Il Suo piano cambia appena il pagamento va a buon fine.",
   "billing.pastDue": "L’ultimo pagamento non è riuscito. Aggiorni la carta in Gestisci fatturazione; il piano resta nel frattempo.",

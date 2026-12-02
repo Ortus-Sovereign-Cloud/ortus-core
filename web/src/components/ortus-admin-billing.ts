@@ -86,6 +86,7 @@ export class OrtusAdminBilling extends LitElement {
   @state() private billing: Billing | undefined;
   @state() private error: MessageKey | undefined;
   @state() private busy = false;
+  @state() private saved = false;
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -108,6 +109,26 @@ export class OrtusAdminBilling extends LitElement {
           : code === "billing_off"
             ? "billing.off"
             : "billing.failed";
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Seats of a running Team subscription: more at once, fewer from renewal. */
+  private async seats(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const seats = Number(
+      new FormData(event.target as HTMLFormElement).get("seats"),
+    );
+    this.error = undefined;
+    this.saved = false;
+    this.busy = true;
+    try {
+      await call("POST", "/workspace/billing/seats", { seats });
+      this.saved = true;
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : "";
+      this.error = code === "seats" ? "billing.tooFewSeats" : "billing.failed";
     } finally {
       this.busy = false;
     }
@@ -168,44 +189,71 @@ export class OrtusAdminBilling extends LitElement {
               </h2>
               <p>${t(this.localize, "billing.teamLead")}</p>
               ${
-                b.can_buy
-                  ? html`<form @submit=${this.buy}>
-                      <fieldset>
-                        <legend>
-                          ${t(this.localize, "billing.interval")}
-                        </legend>
-                        <label
-                          ><input
-                            type="radio"
-                            name="interval"
-                            value="year"
-                            checked
+                b.can_buy &&
+                b.plan === "team" &&
+                b.status &&
+                ["active", "trialing", "past_due"].includes(b.status)
+                  ? html`<form @submit=${this.seats}>
+                        <span class="seats">
+                          <label for="billing-seats"
+                            >${t(this.localize, "console.seats")}</label
+                          >
+                          <input
+                            id="billing-seats"
+                            name="seats"
+                            type="number"
+                            min=${Math.max(1, b.seats_used)}
+                            .value=${String(b.seats_bought)}
+                            required
                           />
-                          ${t(this.localize, "billing.yearly")}</label
-                        >
-                        <label
-                          ><input type="radio" name="interval" value="month" />
-                          ${t(this.localize, "billing.monthly")}</label
-                        >
-                      </fieldset>
-                      <span class="seats">
-                        <label for="billing-seats"
-                          >${t(this.localize, "console.seats")}</label
-                        >
-                        <input
-                          id="billing-seats"
-                          name="seats"
-                          type="number"
-                          min=${Math.max(1, b.seats_used)}
-                          .value=${String(Math.max(b.seats_bought, b.seats_used, 1))}
-                          required
-                        />
-                      </span>
-                      <button class="button primary" ?disabled=${this.busy}>
-                        ${t(this.localize, "billing.checkout")}
-                      </button>
-                    </form>`
-                  : html`<p>${t(this.localize, "billing.off")}</p>`
+                        </span>
+                        <button class="button primary" ?disabled=${this.busy}>
+                          ${t(this.localize, "billing.saveSeats")}
+                        </button>
+                      </form>
+                      ${this.saved ? html`<p class="status" role="status">${t(this.localize, "billing.seatsSaved")}</p>` : nothing}`
+                  : b.can_buy
+                    ? html`<form @submit=${this.buy}>
+                        <fieldset>
+                          <legend>
+                            ${t(this.localize, "billing.interval")}
+                          </legend>
+                          <label
+                            ><input
+                              type="radio"
+                              name="interval"
+                              value="year"
+                              checked
+                            />
+                            ${t(this.localize, "billing.yearly")}</label
+                          >
+                          <label
+                            ><input
+                              type="radio"
+                              name="interval"
+                              value="month"
+                            />
+                            ${t(this.localize, "billing.monthly")}</label
+                          >
+                        </fieldset>
+                        <span class="seats">
+                          <label for="billing-seats"
+                            >${t(this.localize, "console.seats")}</label
+                          >
+                          <input
+                            id="billing-seats"
+                            name="seats"
+                            type="number"
+                            min=${Math.max(1, b.seats_used)}
+                            .value=${String(Math.max(b.seats_bought, b.seats_used, 1))}
+                            required
+                          />
+                        </span>
+                        <button class="button primary" ?disabled=${this.busy}>
+                          ${t(this.localize, "billing.checkout")}
+                        </button>
+                      </form>`
+                    : html`<p>${t(this.localize, "billing.off")}</p>`
               }
               ${
                 b.status
