@@ -152,6 +152,29 @@ pub struct Config {
     /// The first-start token, when an automated install chooses it
     /// (`ORTUS_SETUP_TOKEN`, environment only); otherwise a random one.
     pub setup_token: Option<Secret>,
+    /// Where settings read while running (mail host name, Matrix server
+    /// name, backup place) come from: the environment for an
+    /// installation of its own, the workspace's own values when hosted.
+    pub vars: Vars,
+}
+
+/// See [`Config::vars`].
+#[derive(Clone, Default)]
+pub enum Vars {
+    #[default]
+    Process,
+    /// Only these; the environment is never read.
+    Own(std::collections::BTreeMap<String, String>),
+}
+
+impl fmt::Debug for Vars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Vars::Process => f.write_str("Process"),
+            // Names only: values may be keys.
+            Vars::Own(map) => f.debug_list().entries(map.keys()).finish(),
+        }
+    }
 }
 
 impl fmt::Debug for Database {
@@ -603,7 +626,17 @@ impl Config {
                 }
                 t => t.map(Secret),
             },
+            vars: Vars::Process,
         })
+    }
+
+    /// A setting read while running, blank counted as unset.
+    pub fn var(&self, name: &str) -> Option<String> {
+        let value = match &self.vars {
+            Vars::Process => std::env::var(name).ok(),
+            Vars::Own(map) => map.get(name).cloned(),
+        };
+        value.filter(|v| !v.trim().is_empty())
     }
 
     pub fn has(&self, role: Role) -> bool {

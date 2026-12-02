@@ -46,6 +46,9 @@ const HELP: &str =
                       write restore point <name> out as a backup directory
   reference           print the API reference (OpenAPI) of the core and its apps
   version             print the version
+  serve-hosted        run hosted Ortus: every workspace at <name>.$ORTUS_HOSTED_DOMAIN
+  hosted-create <name>
+                      add a hosted workspace and print the link to create its first owner
 
 Settings come from ORTUS_CONFIG (or ./ortus.toml) and ORTUS_* variables.";
 
@@ -59,6 +62,23 @@ pub async fn run(name: &str, version: &str, apps: Vec<Arc<dyn App>>, args: &[Str
     match args.as_slice() {
         [] | ["serve"] => with_config(|config| async move {
             crate::program::run(config, apps).await
+        })
+        .await,
+        ["serve-hosted"] => with_config(|config| async move {
+            let settings = crate::program::hosted_settings(&config)?;
+            crate::program::run_hosted(config, settings, apps).await
+        })
+        .await,
+        ["hosted-create", name] => with_config(|config| async move {
+            let settings = crate::program::hosted_settings(&config)?;
+            let workspaces = crate::hosted::Workspaces::new(config, settings, apps).await?;
+            let now = crate::program::now_ms();
+            let (ws, instance) = workspaces.create(name, now).await?;
+            println!("ortus: workspace {} ({}) at {}", ws.name, ws.id, instance.config.public_url);
+            if let Some(link) = crate::auth::setup::prepare(&instance, None, false, now).await.map_err(|e| e.to_string())? {
+                println!("ortus: create its first owner at {link}");
+            }
+            Ok(())
         })
         .await,
         ["backup", dir] => with_config(|config| async move {
@@ -100,7 +120,7 @@ pub async fn run(name: &str, version: &str, apps: Vec<Arc<dyn App>>, args: &[Str
             .await
         }
         ["export-point", name, dir] => with_config(|config| async move {
-            let dest = crate::points::destination(&config.data_dir)?;
+            let dest = crate::points::destination(&config)?;
             let env = std::env::var("ORTUS_SECRETS_KEY").ok().filter(|v| !v.trim().is_empty());
             let keys = crate::secrets::Keyring::load(&config.data_dir, env)?;
             crate::points::verify(&dest, name, &keys).await.map_err(|e| e.to_string())?;

@@ -174,6 +174,102 @@ pub async fn run_until(
     Ok(())
 }
 
+/// How long a workspace stays open with no request.
+const IDLE_MS: i64 = 15 * 60_000;
+
+/// Runs hosted Ortus: one web listener for every workspace under
+/// `settings.domain`, each workspace opened on its first request and
+/// closed when idle. The worker role runs the jobs of open workspaces.
+/// Mail, calendar and call listeners are not started here yet: they are
+/// shared ones that find the workspace from the recipient or the login.
+pub async fn run_hosted(
+    config: Config,
+    settings: crate::hosted::Settings,
+    apps: Vec<Arc<dyn App>>,
+) -> Result<(), String> {
+    let stop = stop_signal()?;
+    println!(
+        "ortus: hosted: workspaces at <name>.{} under {}",
+        settings.domain,
+        settings.root.display()
+    );
+    let (web_ip, web_port) = (config.web_ip.clone(), config.web_port);
+    let worker_role = config.has(Role::Worker);
+    let workspaces = crate::hosted::Workspaces::new(config, settings, apps).await?;
+    let stopping = Arc::new(AtomicBool::new(false));
+
+    let closer = {
+        let (workspaces, stopping) = (Arc::clone(&workspaces), Arc::clone(&stopping));
+        tokio::spawn(async move {
+            while !stopping.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let closed = workspaces.close_idle(now_ms() - IDLE_MS);
+                if closed > 0 {
+                    println!("ortus: hosted: closed {closed} idle workspaces");
+                }
+            }
+        })
+    };
+    let worker = worker_role.then(|| {
+        println!("ortus: worker: taking background jobs of open workspaces");
+        let (workspaces, stopping) = (Arc::clone(&workspaces), Arc::clone(&stopping));
+        tokio::spawn(async move {
+            let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "host".into());
+            let name = format!("worker-{host}-{}-{}", std::process::id(), now_ms());
+            let mut workers = std::collections::HashMap::new();
+            while !stopping.load(Ordering::SeqCst) {
+                if !workspaces.run_due_jobs(&mut workers, &name, now_ms()).await {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        })
+    });
+
+    std::env::set_var("RWS_CONFIG_IP", &web_ip);
+    std::env::set_var("RWS_CONFIG_PORT", web_port.to_string());
+    if std::env::var_os("RWS_CONFIG_MAX_BODY_SIZE_IN_BYTES").is_none() {
+        std::env::set_var("RWS_CONFIG_MAX_BODY_SIZE_IN_BYTES", MAX_BODY.to_string());
+    }
+    println!("ortus: web: http://{web_ip}:{web_port}");
+    let (listener, pool) = Server::setup()?;
+    #[cfg(unix)]
+    rust_web_server::systemd::ready("serving");
+    tokio::select! {
+        () = Server::run_tls(listener, pool, crate::hosted::HostedApp::new(Arc::clone(&workspaces))) => {}
+        r = stop => if let Err(e) = r { eprintln!("ortus: {e}"); },
+    }
+    println!("ortus: stopping");
+    stopping.store(true, Ordering::SeqCst);
+    closer.abort();
+    if let Some(worker) = worker {
+        let _ = worker.await;
+    }
+    Ok(())
+}
+
+/// The hosted settings from the environment: `ORTUS_HOSTED_DOMAIN`
+/// (required) and `ORTUS_HOSTED_SCHEME` (`https` unless set), with the
+/// workspaces under the data directory.
+pub fn hosted_settings(config: &Config) -> Result<crate::hosted::Settings, String> {
+    let domain = config
+        .var("ORTUS_HOSTED_DOMAIN")
+        .ok_or("ORTUS_HOSTED_DOMAIN is not set (the domain workspaces are named under)")?
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let scheme = config
+        .var("ORTUS_HOSTED_SCHEME")
+        .unwrap_or_else(|| "https".into());
+    if scheme != "https" && scheme != "http" {
+        return Err("ORTUS_HOSTED_SCHEME is https or http".into());
+    }
+    Ok(crate::hosted::Settings {
+        root: config.data_dir.clone(),
+        domain,
+        scheme,
+    })
+}
+
 /// Resolves on Ctrl-C or SIGTERM (how systemd and Kubernetes stop a
 /// program). The handlers are in place when this returns.
 fn stop_signal() -> Result<impl std::future::Future<Output = Result<(), String>>, String> {

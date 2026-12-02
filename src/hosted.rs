@@ -18,7 +18,7 @@ use rust_web_server::application::{Application, AsyncResponse};
 use rust_web_server::prelude::*;
 
 use crate::app::App;
-use crate::config::{Config, Database, FileStore};
+use crate::config::{Config, Database, FileStore, Vars};
 use crate::instance::Instance;
 use crate::storage::{AsyncStore, SqliteStore, StoreError};
 
@@ -180,7 +180,50 @@ pub fn workspace_config(base: &Config, settings: &Settings, ws: &Workspace) -> C
     // and its first person is made by the hosted signup.
     config.signup.open = false;
     config.setup_token = None;
+    config.vars = Vars::Own(workspace_vars(base, &ws.id));
     config
+}
+
+/// What a workspace reads while running: its own backup place (under the
+/// shared one), the shared calendar port. Never the mail host name or
+/// the Matrix server name: those follow its own address.
+fn workspace_vars(base: &Config, id: &str) -> std::collections::BTreeMap<String, String> {
+    let mut vars = std::collections::BTreeMap::new();
+    let mut copy = |name: &str| {
+        if let Some(v) = base.var(name) {
+            vars.insert(name.to_string(), v);
+        }
+    };
+    copy("ORTUS_DAVS_LISTEN");
+    if base.var("ORTUS_BACKUP_S3_ENDPOINT").is_some() {
+        for name in [
+            "ORTUS_BACKUP_S3_ENDPOINT",
+            "ORTUS_BACKUP_S3_BUCKET",
+            "ORTUS_BACKUP_S3_REGION",
+            "ORTUS_BACKUP_S3_ACCESS_KEY",
+            "ORTUS_BACKUP_S3_SECRET_KEY",
+        ] {
+            copy(name);
+        }
+        let root = base.var("ORTUS_BACKUP_S3_ROOT").unwrap_or_default();
+        let root = root.trim_end_matches('/');
+        let own = if root.is_empty() {
+            format!("ws/{id}")
+        } else {
+            format!("{root}/ws/{id}")
+        };
+        vars.insert("ORTUS_BACKUP_S3_ROOT".into(), own);
+    } else {
+        let shared = base
+            .var("ORTUS_BACKUP_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| base.data_dir.join("backups"));
+        vars.insert(
+            "ORTUS_BACKUP_DIR".into(),
+            shared.join("ws").join(id).to_string_lossy().into_owned(),
+        );
+    }
+    vars
 }
 
 /// The host name a request names, lower case, without a port.
@@ -323,6 +366,44 @@ impl Workspaces {
     pub fn open_count(&self) -> usize {
         self.open.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
+
+    /// The open workspaces, by id.
+    fn open_instances(&self) -> Vec<(String, Arc<Instance>)> {
+        self.open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(id, open)| (id.clone(), Arc::clone(&open.instance)))
+            .collect()
+    }
+
+    /// Runs one due job of each open workspace in turn; `false` when none
+    /// had one. `workers` keeps each workspace's worker between calls and
+    /// forgets those of workspaces that closed.
+    pub async fn run_due_jobs(
+        &self,
+        workers: &mut HashMap<String, Arc<crate::program::AppWorker>>,
+        name: &str,
+        now_ms: i64,
+    ) -> bool {
+        let open = self.open_instances();
+        workers.retain(|id, _| open.iter().any(|(o, _)| o == id));
+        let mut ran = false;
+        for (id, instance) in open {
+            let worker = workers.entry(id.clone()).or_insert_with(|| {
+                Arc::new(crate::program::AppWorker::new(
+                    instance,
+                    &format!("{name}-{id}"),
+                ))
+            });
+            match worker.tick(now_ms).await {
+                Ok(true) => ran = true,
+                Ok(false) => {}
+                Err(e) => eprintln!("ortus: hosted: {id}: worker: {e}"),
+            }
+        }
+        ran
+    }
 }
 
 /// The HTTP application of hosted Ortus: each request goes to its
@@ -397,5 +478,78 @@ impl Application for HostedApp {
             };
             answer
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws(id: &str, name: &str) -> Workspace {
+        Workspace {
+            id: id.into(),
+            name: name.into(),
+            state: "active".into(),
+        }
+    }
+
+    #[test]
+    fn a_workspace_reads_only_its_own_settings() {
+        let mut base = crate::instance::testing::every_app_on();
+        base.data_dir = PathBuf::from("/srv/ortus");
+        // What the program's environment says, for an installation of
+        // its own.
+        base.vars = Vars::Own(
+            [
+                ("ORTUS_MAIL_HOSTNAME", "mail.shared.example"),
+                ("ORTUS_MATRIX_SERVER_NAME", "shared.example"),
+                ("ORTUS_SECRETS_KEY", "not for workspaces"),
+                ("ORTUS_DAVS_LISTEN", "0.0.0.0:9443"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        );
+        let settings = Settings {
+            root: PathBuf::from("/srv/ortus"),
+            domain: "ortus.cc".into(),
+            scheme: "https".into(),
+        };
+        let a = workspace_config(&base, &settings, &ws("wa", "alpha"));
+        let b = workspace_config(&base, &settings, &ws("wb", "beta"));
+        for name in [
+            "ORTUS_MAIL_HOSTNAME",
+            "ORTUS_MATRIX_SERVER_NAME",
+            "ORTUS_SECRETS_KEY",
+        ] {
+            assert_eq!(None, a.var(name), "{name}");
+        }
+        assert_eq!(Some("0.0.0.0:9443".into()), a.var("ORTUS_DAVS_LISTEN"));
+        assert_eq!(
+            Some("/srv/ortus/backups/ws/wa".into()),
+            a.var("ORTUS_BACKUP_DIR")
+        );
+        assert_eq!(
+            Some("/srv/ortus/backups/ws/wb".into()),
+            b.var("ORTUS_BACKUP_DIR")
+        );
+        assert_eq!("https://alpha.ortus.cc", a.public_url);
+
+        // Backups to S3: each under its own prefix of the shared root.
+        base.vars = Vars::Own(
+            [
+                ("ORTUS_BACKUP_S3_ENDPOINT", "https://s3.example"),
+                ("ORTUS_BACKUP_S3_BUCKET", "b"),
+                ("ORTUS_BACKUP_S3_ACCESS_KEY", "k"),
+                ("ORTUS_BACKUP_S3_SECRET_KEY", "s"),
+                ("ORTUS_BACKUP_S3_ROOT", "hosted/"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        );
+        let a = workspace_config(&base, &settings, &ws("wa", "alpha"));
+        assert_eq!(Some("hosted/ws/wa".into()), a.var("ORTUS_BACKUP_S3_ROOT"));
+        assert_eq!(None, a.var("ORTUS_BACKUP_DIR"));
     }
 }

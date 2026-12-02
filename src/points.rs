@@ -80,8 +80,9 @@ const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 
 /// Where restore points go.
-pub fn destination(data_dir: &Path) -> Result<Files, String> {
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+pub fn destination(config: &crate::config::Config) -> Result<Files, String> {
+    let data_dir = &config.data_dir;
+    let var = |name: &str| config.var(name);
     if let Some(endpoint) = var("ORTUS_BACKUP_S3_ENDPOINT") {
         let need = |name: &str| var(name).ok_or_else(|| format!("{name} is not set"));
         return Files::s3(&S3Settings {
@@ -642,7 +643,7 @@ pub async fn run(instance: &Instance) -> Result<(), String> {
     if !claim(instance).await.map_err(|e| e.to_string())? {
         return Ok(());
     }
-    let dest = destination(&instance.config.data_dir)?;
+    let dest = destination(&instance.config)?;
     let full = last.is_none_or(|t| t.div_euclid(DAY) != now.div_euclid(DAY));
     let done = async {
         let point = take(instance, &dest, now, full).await?;
@@ -702,7 +703,7 @@ pub fn test_job(instance: Arc<Instance>) -> crate::app::OutsideJobKind {
             let instance = Arc::clone(&instance);
             let wanted = job.payload.clone();
             Box::pin(async move {
-                let dest = destination(&instance.config.data_dir)?;
+                let dest = destination(&instance.config)?;
                 let name = if wanted.is_empty() {
                     instance
                         .store
@@ -789,8 +790,7 @@ async fn take_now(
         .await
         .ok_or_else(crate::api::ApiError::sign_in)?
         .user;
-    let dest =
-        destination(&instance.config.data_dir).map_err(|_| crate::api::ApiError::internal())?;
+    let dest = destination(&instance.config).map_err(|_| crate::api::ApiError::internal())?;
     let now = crate::program::now_ms();
     if !claim(instance)
         .await
@@ -1047,8 +1047,7 @@ fn restorer(
 }
 
 async fn opened(instance: &Instance, name: &str) -> Result<Snapshot, crate::api::ApiError> {
-    let dest =
-        destination(&instance.config.data_dir).map_err(|_| crate::api::ApiError::internal())?;
+    let dest = destination(&instance.config).map_err(|_| crate::api::ApiError::internal())?;
     verify(&dest, name, &instance.keys)
         .await
         .map_err(|e| crate::api::ApiError::bad_request(e.to_string()))?;
