@@ -67,10 +67,7 @@ pub async fn stored_bytes(instance: &crate::instance::Instance) -> i64 {
 
 /// Whether `adding` more bytes fit in the workspace's storage (always,
 /// without a storage limit).
-pub async fn storage_fits(
-    instance: &std::sync::Arc<crate::instance::Instance>,
-    adding: i64,
-) -> bool {
+pub async fn storage_fits(instance: &crate::instance::Instance, adding: i64) -> bool {
     match instance.limits().storage_bytes {
         None => true,
         Some(max) => stored_bytes(instance).await + adding <= max,
