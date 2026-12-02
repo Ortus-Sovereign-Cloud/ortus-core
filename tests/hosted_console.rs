@@ -191,12 +191,45 @@ fn the_operators_run_every_workspace_from_their_own() {
         )
         .status()
     );
+    // Its restore points, and restoring one: a point that is not there
+    // is refused, and nothing changes.
+    let points = json(&call(
+        "GET",
+        "ops.ortus.test",
+        &operator,
+        "/api/v1/console/workspaces/alpha/points",
+        "",
+    ));
+    assert!(points["points"].is_array(), "{points}");
+    assert_eq!(
+        409,
+        call(
+            "POST",
+            "ops.ortus.test",
+            &operator,
+            "/api/v1/console/workspaces/alpha/restore",
+            r#"{"point":"19700101T000000Z"}"#
+        )
+        .status()
+    );
     call(
         "POST",
         "ops.ortus.test",
         &operator,
         "/api/v1/console/workspaces/alpha/suspended",
         r#"{"on":false}"#,
+    );
+    assert_eq!(
+        409,
+        call(
+            "POST",
+            "ops.ortus.test",
+            &operator,
+            "/api/v1/console/workspaces/alpha/restore",
+            r#"{"point":"19700101T000000Z"}"#
+        )
+        .status(),
+        "only while suspended"
     );
     let again = rt
         .block_on(workspaces.instance_for_host("alpha.ortus.test", 1))

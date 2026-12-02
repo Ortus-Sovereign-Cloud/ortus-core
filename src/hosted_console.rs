@@ -138,6 +138,35 @@ async fn handle(
             audit(console, me, "console.suspended", name, json!({"on": on})).await;
             Ok(ok(&json!({ "workspace": name, "suspended": on })))
         }
+        ("GET", ["workspaces", name, "points"]) => {
+            let points = workspaces
+                .points_of(name)
+                .await
+                .map_err(|e| error(404, "not_found", &e))?;
+            Ok(ok(&json!({ "workspace": name, "points": points })))
+        }
+        // Back to a restore point: only a suspended workspace (closed, so
+        // nothing writes to it); what it held is moved aside, not deleted.
+        ("POST", ["workspaces", name, "restore"]) => {
+            #[derive(Deserialize)]
+            struct Point {
+                point: String,
+            }
+            let input: Point = crate::api::body(request)?;
+            let aside = workspaces
+                .restore(name, &input.point, now_ms())
+                .await
+                .map_err(|e| error(409, "not_restored", &e))?;
+            audit(
+                console,
+                me,
+                "console.restore",
+                name,
+                json!({"point": input.point, "aside": aside.display().to_string()}),
+            )
+            .await;
+            Ok(ok(&json!({ "workspace": name, "point": input.point })))
+        }
         ("POST", ["people", "unlimited"]) => {
             #[derive(Deserialize)]
             struct Person {

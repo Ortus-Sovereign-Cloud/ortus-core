@@ -103,6 +103,8 @@ export class OrtusAdminConsole extends LitElement {
   @state() private workspaces: Workspace[] = [];
   @state() private summary: Summary | undefined;
   @state() private message: { key: MessageKey; error: boolean } | undefined;
+  /** Restore points of the suspended workspace whose list is open. */
+  @state() private points: { name: string; points: string[] } | undefined;
   private query = "";
 
   override connectedCallback(): void {
@@ -146,6 +148,41 @@ export class OrtusAdminConsole extends LitElement {
         storage_addon_gb: Number(form.get("storage") || 0),
       }),
     );
+  }
+
+  private async showPoints(w: Workspace): Promise<void> {
+    const { points } = await call<{ points: string[] }>(
+      "GET",
+      `/console/workspaces/${w.name}/points`,
+    );
+    this.points = { name: w.name, points: points.slice().reverse() };
+  }
+
+  private restoreTo(w: Workspace, event: SubmitEvent): void {
+    event.preventDefault();
+    const point = String(
+      new FormData(event.target as HTMLFormElement).get("point"),
+    );
+    void this.act(() =>
+      call("POST", `/console/workspaces/${w.name}/restore`, { point }),
+    ).then(() => {
+      if (!this.message?.error) {
+        this.message = { key: "console.restoredNote", error: false };
+        this.points = undefined;
+      }
+    });
+  }
+
+  private pointsOf(w: Workspace) {
+    if (this.points?.name !== w.name) return nothing;
+    if (!this.points.points.length)
+      return html`<p class="muted">${t(this.localize, "console.noPoints")}</p>`;
+    return html`<form class="inline" @submit=${(e: SubmitEvent) => this.restoreTo(w, e)}>
+      <select name="point" aria-label=${`${t(this.localize, "console.points")}: ${w.name}`}>
+        ${this.points.points.map((p) => html`<option value=${p}>${p}</option>`)}
+      </select>
+      <button class="button danger">${t(this.localize, "console.restoreTo")}</button>
+    </form>`;
   }
 
   private search(event: SubmitEvent): void {
@@ -225,7 +262,15 @@ export class OrtusAdminConsole extends LitElement {
           >
             ${t(this.localize, w.state === "suspended" ? "console.restore" : "console.suspend")}
           </button>
+          ${
+            w.state === "suspended"
+              ? html`<button class="button" @click=${() => this.showPoints(w)}>
+                  ${t(this.localize, "console.points")}
+                </button>`
+              : nothing
+          }
         </div>
+        ${this.pointsOf(w)}
       </td>
     </tr>`;
   }
