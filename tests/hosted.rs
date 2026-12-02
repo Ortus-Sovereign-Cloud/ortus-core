@@ -113,7 +113,7 @@ fn two_workspaces_in_one_program_never_see_each_other() {
     // An idle workspace closes and opens again on its next request.
     assert_eq!(2, workspaces.open_count());
     drop((alpha, beta));
-    assert_eq!(2, workspaces.close_idle(i64::MAX));
+    assert_eq!(2, workspaces.close_idle(i64::MAX).len());
     assert_eq!(0, workspaces.open_count());
     assert_eq!(
         404,
@@ -133,5 +133,62 @@ fn two_workspaces_in_one_program_never_see_each_other() {
         .unwrap()
         .is_none());
     drop(reopened);
+
+    // Closed, a workspace is opened again when its work is due: here a
+    // job queued for t = 5000, and the hourly sweeps at the latest.
+    let alpha = rt
+        .block_on(workspaces.instance_for_host("alpha.ortus.test", 1))
+        .unwrap()
+        .unwrap();
+    rt.block_on(ortus_core::jobs::enqueue(
+        alpha.store.as_ref(),
+        &ortus_core::jobs::NewJob {
+            id: "later",
+            kind: "core.test-later",
+            payload: "{}",
+            run_at: 5000,
+            max_attempts: 1,
+        },
+        1,
+    ))
+    .unwrap();
+    drop(alpha);
+    let closed = workspaces.close_idle(i64::MAX);
+    assert_eq!(1, closed.len(), "alpha (beta was never opened again)");
+    assert_eq!(1, rt.block_on(workspaces.plan_wakes(closed, 1000)));
+    // beta was closed without a plan: due from its creation (0) once.
+    assert_eq!(
+        1,
+        rt.block_on(workspaces.wake_due(4999, 900_000, 50)).unwrap()
+    );
+    assert_eq!(1, workspaces.open_count(), "beta, woken");
+    let closed = workspaces.close_idle(i64::MAX);
+    rt.block_on(workspaces.plan_wakes(closed, 4999));
+    assert_eq!(0, workspaces.open_count());
+    assert_eq!(
+        0,
+        rt.block_on(workspaces.wake_due(4999, 900_000, 50)).unwrap(),
+        "nothing due yet"
+    );
+    assert_eq!(
+        1,
+        rt.block_on(workspaces.wake_due(5000, 900_000, 50)).unwrap(),
+        "alpha's job is due"
+    );
+    assert_eq!(1, workspaces.open_count());
+    // Woken, it closes a minute later unless someone comes.
+    assert_eq!(0, workspaces.close_idle(5000 - 900_000 + 59_000).len());
+    assert_eq!(1, workspaces.close_idle(5000 - 900_000 + 61_000).len());
+    // Not woken twice for the same plan.
+    assert_eq!(
+        0,
+        rt.block_on(workspaces.wake_due(5000, 900_000, 50)).unwrap()
+    );
+    assert_eq!(
+        2,
+        rt.block_on(workspaces.wake_due(5000 + 3_600_000, 900_000, 50))
+            .unwrap(),
+        "an hour later both, for the sweeps"
+    );
     std::fs::remove_dir_all(&root).ok();
 }

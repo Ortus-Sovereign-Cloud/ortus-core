@@ -203,9 +203,18 @@ pub async fn run_hosted(
         tokio::spawn(async move {
             while !stopping.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                let closed = workspaces.close_idle(now_ms() - IDLE_MS);
+                let now = now_ms();
+                let closed = workspaces.close_idle(now - IDLE_MS);
+                let closed = workspaces.plan_wakes(closed, now).await;
                 if closed > 0 {
                     println!("ortus: hosted: closed {closed} idle workspaces");
+                }
+                if worker_role {
+                    match workspaces.wake_due(now, IDLE_MS, 50).await {
+                        Ok(0) => {}
+                        Ok(n) => println!("ortus: hosted: woke {n} workspaces with work due"),
+                        Err(e) => eprintln!("ortus: hosted: waking: {e}"),
+                    }
                 }
             }
         })

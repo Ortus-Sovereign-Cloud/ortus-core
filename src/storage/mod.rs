@@ -23,7 +23,7 @@ mod migrate;
 mod postgres;
 mod sqlite;
 
-pub use migrate::{applied_versions, install, migrate, Migration, Schema};
+pub use migrate::{applied_versions, install, migrate, up_to_date, Migration, Schema};
 pub use postgres::PostgresStore;
 pub use sqlite::SqliteStore;
 

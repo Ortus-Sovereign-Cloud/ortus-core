@@ -30,10 +30,53 @@ impl Schema {
 
 /// Brings every schema in `schemas` up to date, in order.
 pub async fn install(store: &dyn AsyncStore, schemas: &[Schema], now_ms: i64) -> StoreResult<()> {
+    // Opening a database that is already up to date (every start, every
+    // hosted workspace opened again) is one read, not a write transaction
+    // per app. Anything else takes the full path, which also says aloud
+    // what changed.
+    if up_to_date(store, schemas).await.unwrap_or(false) {
+        return Ok(());
+    }
     for schema in schemas {
         migrate(store, schema.app, schema.migrations, now_ms).await?;
     }
     Ok(())
+}
+
+/// Whether every migration of `schemas` is applied, under its name and
+/// with the checksum it has now. An error (no history yet) is `Err`.
+pub async fn up_to_date(store: &dyn AsyncStore, schemas: &[Schema]) -> StoreResult<bool> {
+    let rows = store
+        .query(
+            "SELECT m.app, m.version, m.name, s.checksum FROM ortus_migrations m LEFT JOIN ortus_migration_sums s ON s.app = m.app AND s.version = m.version",
+            &[],
+        )
+        .await?;
+    // Per app: (version, name, checksum) as applied.
+    type Applied<'a> = Vec<(i64, &'a str, Option<&'a str>)>;
+    let mut applied: std::collections::HashMap<&str, Applied> = std::collections::HashMap::new();
+    for r in &rows {
+        let (Some(app), Some(version), Some(name)) = (r.text(0), r.int(1), r.text(2)) else {
+            return Ok(false);
+        };
+        applied
+            .entry(app)
+            .or_default()
+            .push((version, name, r.text(3)));
+    }
+    for schema in schemas {
+        let mut done = applied.remove(schema.app).unwrap_or_default();
+        done.sort_by_key(|(v, _, _)| *v);
+        if done.len() != schema.migrations.len() {
+            return Ok(false);
+        }
+        for ((version, name, sum), m) in done.iter().zip(schema.migrations) {
+            if *version != m.version || *name != m.name || *sum != Some(checksum(m.sql).as_str()) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The SHA-256 of each applied migration's SQL.

@@ -87,7 +87,10 @@ impl Directory {
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL UNIQUE,
                     state TEXT NOT NULL,
-                    created_at BIGINT NOT NULL
+                    created_at BIGINT NOT NULL,
+                    -- When a closed workspace has work to do (a queued
+                    -- job, the hourly and daily sweeps).
+                    wake_at BIGINT NOT NULL DEFAULT 0
                 )",
                 &[],
             )
@@ -131,6 +134,38 @@ impl Directory {
                 other => other.to_string(),
             })?;
         Ok(ws)
+    }
+
+    /// Active workspaces due to wake at `now_ms`, at most `limit`.
+    pub async fn due(&self, now_ms: i64, limit: i64) -> Result<Vec<Workspace>, String> {
+        let rows = self
+            .store
+            .query(
+                "SELECT id, name, state FROM hosted_workspaces WHERE state = 'active' AND wake_at <= $1 ORDER BY wake_at LIMIT $2",
+                &[now_ms.into(), limit.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .map(|r| Workspace {
+                id: r.text(0).unwrap_or_default().to_string(),
+                name: r.text(1).unwrap_or_default().to_string(),
+                state: r.text(2).unwrap_or_default().to_string(),
+            })
+            .collect())
+    }
+
+    /// Sets when workspace `id` next has work while closed.
+    pub async fn set_wake(&self, id: &str, at_ms: i64) -> Result<(), String> {
+        self.store
+            .execute(
+                "UPDATE hosted_workspaces SET wake_at = $1 WHERE id = $2",
+                &[at_ms.into(), id.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// The workspace named `name`.
@@ -239,6 +274,9 @@ fn host_of(request: &Request) -> Option<String> {
 type WorkspaceApp = rust_web_server::middleware::WithMiddleware<
     rust_web_server::async_state::AsyncAppWithState<Arc<Instance>>,
 >;
+
+/// A closed workspace is woken at least this often.
+const WAKE_AT_LATEST_MS: i64 = 60 * 60_000;
 
 /// An open workspace.
 struct Open {
@@ -352,14 +390,72 @@ impl Workspaces {
             .map(|o| Arc::clone(&o.instance)))
     }
 
-    /// Closes workspaces unused since `before_ms` that no request holds.
-    pub fn close_idle(&self, before_ms: i64) -> usize {
+    /// Closes workspaces unused since `before_ms` that no request holds,
+    /// and returns them (to [`Self::plan_wakes`]).
+    pub fn close_idle(&self, before_ms: i64) -> Vec<(String, Arc<Instance>)> {
         let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
-        let before = map.len();
-        map.retain(|_, open| {
-            open.last_used.load(Ordering::Relaxed) >= before_ms || Arc::strong_count(open) > 1
+        let mut closed = Vec::new();
+        map.retain(|id, open| {
+            let keep =
+                open.last_used.load(Ordering::Relaxed) >= before_ms || Arc::strong_count(open) > 1;
+            if !keep {
+                closed.push((id.clone(), Arc::clone(&open.instance)));
+            }
+            keep
         });
-        before - map.len()
+        closed
+    }
+
+    /// Records when each closed workspace next has work: its first queued
+    /// job, and at the latest an hour from now (restore points, sweeps).
+    pub async fn plan_wakes(&self, closed: Vec<(String, Arc<Instance>)>, now_ms: i64) -> usize {
+        let n = closed.len();
+        for (id, instance) in closed {
+            let next = instance
+                .store
+                .query(
+                    "SELECT MIN(run_at) FROM ortus_jobs WHERE state IN ('queued', 'running')",
+                    &[],
+                )
+                .await
+                .ok()
+                .and_then(|rows| rows.first().and_then(|r| r.int(0)));
+            let at = next.map_or(now_ms + WAKE_AT_LATEST_MS, |t| {
+                t.min(now_ms + WAKE_AT_LATEST_MS)
+            });
+            if let Err(e) = self.directory.set_wake(&id, at).await {
+                eprintln!("ortus: hosted: {id}: {e}");
+            }
+        }
+        n
+    }
+
+    /// Opens closed workspaces whose work is due, for long enough for the
+    /// worker to run it (about a minute without requests), at most
+    /// `limit` at a time. Returns how many it opened.
+    pub async fn wake_due(&self, now_ms: i64, idle_ms: i64, limit: i64) -> Result<usize, String> {
+        let mut woken = 0;
+        for ws in self.directory.due(now_ms, limit).await? {
+            // Not again until it closes and plans its next wake.
+            self.directory
+                .set_wake(&ws.id, now_ms + WAKE_AT_LATEST_MS)
+                .await?;
+            let already = self
+                .open
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&ws.id);
+            if already {
+                continue;
+            }
+            let open = self.opened(&ws, now_ms).await?;
+            // Counted as last used just long enough ago to close a minute
+            // from now unless someone comes.
+            open.last_used
+                .store(now_ms - idle_ms + 60_000, Ordering::Relaxed);
+            woken += 1;
+        }
+        Ok(woken)
     }
 
     /// How many workspaces are open.

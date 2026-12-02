@@ -34,6 +34,7 @@ on_both_engines!(
     a_changed_table_is_read_as_it_is_now,
     in_lists_of_any_length,
     a_transaction_that_does_nothing_ends_cleanly,
+    an_up_to_date_database_is_known_by_one_read,
 );
 
 const NOTES: Migration = Migration { version: 1, name: "notes", sql: "CREATE TABLE notes (id BIGINT PRIMARY KEY, title TEXT NOT NULL, body {{blob}}, pinned BIGINT)" };
@@ -318,6 +319,71 @@ fn applied_migrations_keep_their_checksums(db: &Fresh) {
         sums(store.as_ref()),
         "the applied migration's sum stays"
     );
+}
+
+/// Opening a database that has every migration skips the per-app write
+/// transactions; any difference (a new migration, a missing or changed
+/// sum, another name) takes the full path.
+fn an_up_to_date_database_is_known_by_one_read(db: &Fresh) {
+    use ortus_core::storage::up_to_date;
+    use ortus_core::storage::{install, Schema};
+    let store = (db.open)();
+    let one = [Schema {
+        app: "fast",
+        migrations: &[NOTES],
+    }];
+    let two = [Schema {
+        app: "fast",
+        migrations: &[NOTES, TAGS],
+    }];
+    assert!(
+        ortus_core::runtime::block_on(up_to_date(store.as_ref(), &one)).is_err(),
+        "no history yet"
+    );
+    ortus_core::runtime::block_on(install(store.as_ref(), &one, 10)).unwrap();
+    assert!(ortus_core::runtime::block_on(up_to_date(store.as_ref(), &one)).unwrap());
+    assert!(
+        !ortus_core::runtime::block_on(up_to_date(store.as_ref(), &two)).unwrap(),
+        "a new migration"
+    );
+    ortus_core::runtime::block_on(install(store.as_ref(), &two, 20)).unwrap();
+    assert_eq!(
+        vec![1, 2],
+        applied_versions(store.as_ref(), "fast").unwrap()
+    );
+    assert!(ortus_core::runtime::block_on(up_to_date(store.as_ref(), &two)).unwrap());
+    let renamed = [Schema {
+        app: "fast",
+        migrations: &[
+            Migration {
+                name: "other",
+                ..NOTES
+            },
+            TAGS,
+        ],
+    }];
+    assert!(!ortus_core::runtime::block_on(up_to_date(store.as_ref(), &renamed)).unwrap());
+    let changed = [Schema {
+        app: "fast",
+        migrations: &[
+            Migration {
+                sql: "CREATE TABLE notes (id BIGINT PRIMARY KEY)",
+                ..NOTES
+            },
+            TAGS,
+        ],
+    }];
+    assert!(!ortus_core::runtime::block_on(up_to_date(store.as_ref(), &changed)).unwrap());
+    on(&*store)
+        .execute("DELETE FROM ortus_migration_sums WHERE version = 2", &[])
+        .unwrap();
+    assert!(
+        !ortus_core::runtime::block_on(up_to_date(store.as_ref(), &two)).unwrap(),
+        "a missing sum"
+    );
+    // The full path fills it in again.
+    ortus_core::runtime::block_on(install(store.as_ref(), &two, 30)).unwrap();
+    assert!(ortus_core::runtime::block_on(up_to_date(store.as_ref(), &two)).unwrap());
 }
 
 /// Statements are kept prepared; a table changed afterwards, here or by
