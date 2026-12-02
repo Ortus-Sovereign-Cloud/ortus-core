@@ -329,3 +329,78 @@ fn past_the_most_open_the_least_recently_used_closes() {
     );
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// An owner deletes their workspace by typing its name: it answers nothing
+/// from then on, its data is gone, and its name stays reserved (no one
+/// else gets its mail) until the operator releases it.
+#[test]
+fn an_owner_deletes_a_workspace_and_its_name_stays_reserved() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (ws, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    let owner = signed_in(&alpha, "olena@alpha.ortus.test", Role::Owner);
+    let member = signed_in(&alpha, "taras@alpha.ortus.test", Role::Member);
+    let data_dir = alpha.config.data_dir.clone();
+    drop(alpha);
+    let client = TestClient::new(HostedApp::new(Arc::clone(&workspaces)));
+    let delete = |token: &str, confirm: &str| {
+        client
+            .post("/api/v1/workspace/delete")
+            .header("Host", "alpha.ortus.test")
+            .header("Cookie", &format!("ortus={token}"))
+            .header("X-Requested-With", "ortus")
+            .header("Content-Type", "application/json")
+            .body_text(&format!(r#"{{"confirm":"{confirm}"}}"#))
+            .send()
+    };
+    assert_eq!(403, delete(&member, "alpha").status(), "owners only");
+    let wrong = delete(&owner, "alpah");
+    assert_eq!(400, wrong.status(), "{}", wrong.body_text());
+    assert!(data_dir.exists());
+    let done = delete(&owner, "Alpha");
+    assert_eq!(200, done.status(), "{}", done.body_text());
+
+    assert!(!data_dir.exists(), "its database and files are gone");
+    assert_eq!(
+        404,
+        client
+            .get("/api/v1/me")
+            .header("Host", "alpha.ortus.test")
+            .header("Cookie", &format!("ortus={owner}"))
+            .send()
+            .status()
+    );
+    assert!(rt
+        .block_on(workspaces.instance_for_host("alpha.ortus.test", 1))
+        .unwrap()
+        .is_none());
+    assert!(
+        rt.block_on(workspaces.create("alpha", 2)).is_err(),
+        "the name stays reserved"
+    );
+    let directory = workspaces.directory();
+    assert_eq!(
+        "deleted",
+        rt.block_on(directory.by_name("alpha"))
+            .unwrap()
+            .unwrap()
+            .state
+    );
+    assert!(!rt.block_on(directory.release("beta")).unwrap());
+    assert!(rt.block_on(directory.release("alpha")).unwrap());
+    let (again, _) = rt.block_on(workspaces.create("alpha", 3)).unwrap();
+    assert_ne!(ws.id, again.id, "a new workspace, not the old one");
+    std::fs::remove_dir_all(&root).ok();
+}

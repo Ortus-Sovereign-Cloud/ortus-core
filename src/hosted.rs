@@ -182,6 +182,31 @@ impl Directory {
         &self.store
     }
 
+    /// Marks workspace `id` deleted: it serves nothing, and its name stays
+    /// reserved (no one else gets its mail) until [`Self::release`].
+    pub async fn mark_deleted(&self, id: &str) -> Result<(), String> {
+        self.store
+            .execute(
+                "UPDATE hosted_workspaces SET state = 'deleted' WHERE id = $1",
+                &[id.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Frees the name of a deleted workspace (the operator's decision).
+    pub async fn release(&self, name: &str) -> Result<bool, String> {
+        self.store
+            .execute(
+                "DELETE FROM hosted_workspaces WHERE name = $1 AND state = 'deleted'",
+                &[name.into()],
+            )
+            .await
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+    }
+
     /// Records the owner's own address (outside the workspace) of `id`.
     pub async fn set_contact(&self, id: &str, email: &str) -> Result<(), String> {
         self.store
@@ -450,6 +475,35 @@ impl Workspaces {
         Ok(kept)
     }
 
+    /// Deletes workspace `ws`: marked deleted first (it answers nothing
+    /// from then on), closed, and its database and files removed. Its
+    /// restore points expire with the shared ones' rotation.
+    pub async fn delete(&self, ws: &Workspace) -> Result<(), String> {
+        self.directory.mark_deleted(&ws.id).await?;
+        let open = self
+            .open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&ws.id);
+        let config = workspace_config(&self.base, &self.settings, ws);
+        // Files first (an object store keeps them apart from the disk).
+        let files = match &open {
+            Some(open) => Some(Arc::clone(&open.instance.files)),
+            None => config.open_files().ok().map(Arc::new),
+        };
+        if let Some(files) = files {
+            for key in files.list("").await.map_err(|e| e.to_string())? {
+                files.delete(&key).await.map_err(|e| e.to_string())?;
+            }
+        }
+        drop(open);
+        match std::fs::remove_dir_all(&config.data_dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     /// Sets how many workspaces may be open at once.
     pub fn set_max_open(&self, n: usize) {
         self.max_open.store(n.max(1), Ordering::Relaxed);
@@ -649,6 +703,64 @@ fn not_found(request: &Request) -> Response {
     crate::api::ApiError::not_found("There is no such workspace.").response(request)
 }
 
+/// Where a workspace's owner deletes it, on the workspace's own address
+/// (where their session is): `POST` with `{"confirm": "<its name>"}`.
+const DELETE_PATH: &str = "/api/v1/workspace/delete";
+
+#[derive(serde::Deserialize)]
+struct Confirm {
+    confirm: String,
+}
+
+/// An owner deletes their own workspace, typing its name to confirm.
+async fn delete_workspace(
+    workspaces: &Workspaces,
+    open: &Arc<Open>,
+    request: &Request,
+) -> Response {
+    let instance = &open.instance;
+    match crate::auth::check(request, instance, crate::auth::Access::Owner).await {
+        Ok(_) => {}
+        Err(crate::auth::Refusal::SignIn) => {
+            return crate::api::ApiError::sign_in().response(request)
+        }
+        Err(_) => return crate::api::ApiError::forbidden().response(request),
+    }
+    let Some(name) = host_of(request).and_then(|h| workspaces.name_of(&h)) else {
+        return not_found(request);
+    };
+    let input: Confirm = match crate::api::body(request) {
+        Ok(input) => input,
+        Err(e) => return e.response(request),
+    };
+    if input.confirm.trim().to_ascii_lowercase() != name {
+        return crate::api::ApiError {
+            status: 400,
+            code: "confirm_name",
+            message: "Type the workspace's name to delete it.".into(),
+        }
+        .response(request);
+    }
+    let ws = match workspaces.directory.by_name(&name).await {
+        Ok(Some(ws)) => ws,
+        _ => return not_found(request),
+    };
+    if let Err(e) = workspaces.delete(&ws).await {
+        eprintln!("ortus: hosted: deleting {name}: {e}");
+        return crate::api::ApiError::internal().response(request);
+    }
+    println!(
+        "ortus: hosted: workspace {name} ({}) deleted by its owner",
+        ws.id
+    );
+    crate::api::ok(&serde_json::json!({ "deleted": name }))
+}
+
+fn is_delete(request: &Request) -> bool {
+    request.method.eq_ignore_ascii_case("POST")
+        && request.request_uri.split(['?', '#']).next() == Some(DELETE_PATH)
+}
+
 impl Application for HostedApp {
     fn execute(&self, request: &Request, connection: &ConnectionInfo) -> Result<Response, String> {
         // Opening a workspace waits on its database: only the async path
@@ -682,6 +794,11 @@ impl Application for HostedApp {
                 .cloned()
         };
         match open {
+            Some(open) if is_delete(request) => Ok(crate::runtime::block_on(delete_workspace(
+                &self.workspaces,
+                &open,
+                request,
+            ))),
             Some(open) => open.app.execute(request, connection),
             None => Ok(not_found(request)),
         }
@@ -708,6 +825,9 @@ impl Application for HostedApp {
                     return Ok(crate::api::ApiError::internal().response(request));
                 }
             };
+            if is_delete(request) {
+                return Ok(delete_workspace(&workspaces, &open, request).await);
+            }
             let answer = match open.app.execute_async(request, connection) {
                 Some(future) => future.await,
                 None => tokio::task::block_in_place(|| open.app.execute(request, connection)),

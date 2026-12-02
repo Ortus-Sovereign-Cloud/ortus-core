@@ -49,6 +49,8 @@ const HELP: &str =
   serve-hosted        run hosted Ortus: every workspace at <name>.$ORTUS_HOSTED_DOMAIN
   hosted-create <name>
                       add a hosted workspace and print the link to create its first owner
+  hosted-release <name>
+                      free the name of a deleted hosted workspace
 
 Settings come from ORTUS_CONFIG (or ./ortus.toml) and ORTUS_* variables.";
 
@@ -79,6 +81,17 @@ pub async fn run(name: &str, version: &str, apps: Vec<Arc<dyn App>>, args: &[Str
                 println!("ortus: create its first owner at {link}");
             }
             Ok(())
+        })
+        .await,
+        ["hosted-release", name] => with_config(|config| async move {
+            let settings = crate::program::hosted_settings(&config)?;
+            let directory = crate::hosted::Directory::open(&settings.root).await?;
+            if directory.release(name).await? {
+                println!("ortus: the name {name} is free again");
+                Ok(())
+            } else {
+                Err(format!("{name} is not a deleted workspace's name"))
+            }
         })
         .await,
         ["backup", dir] => with_config(|config| async move {
