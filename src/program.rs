@@ -179,9 +179,10 @@ const IDLE_MS: i64 = 15 * 60_000;
 
 /// Runs hosted Ortus: one web listener for every workspace under
 /// `settings.domain`, each workspace opened on its first request and
-/// closed when idle. The worker role runs the jobs of open workspaces.
-/// Mail, calendar and call listeners are not started here yet: they are
-/// shared ones that find the workspace from the recipient or the login.
+/// closed when idle. The worker role runs the jobs of open workspaces and
+/// wakes closed ones whose work is due. Apps' listeners are their hosted
+/// tasks: one shared listener each (mail's SMTP), which finds a
+/// connection's workspace from its recipients or its sign-in.
 pub async fn run_hosted(
     config: Config,
     settings: crate::hosted::Settings,
@@ -195,8 +196,29 @@ pub async fn run_hosted(
     );
     let (web_ip, web_port) = (config.web_ip.clone(), config.web_port);
     let worker_role = config.has(Role::Worker);
+    let roles = config.roles.clone();
+    let hosted_tasks: Vec<crate::app::HostedTask> =
+        apps.iter().flat_map(|app| app.hosted_tasks()).collect();
     let workspaces = crate::hosted::Workspaces::new(config, settings, apps).await?;
     let stopping = Arc::new(AtomicBool::new(false));
+
+    // The apps' shared listeners (mail), for every workspace at once.
+    let (stop_tasks, task_stop) = tokio::sync::watch::channel(false);
+    let mut tasks = Vec::new();
+    for task in hosted_tasks {
+        if !roles.contains(&task.role) {
+            continue;
+        }
+        println!("ortus: hosted: {} ({})", task.name, task.role.name());
+        let finder: Arc<dyn crate::app::Finder> = Arc::clone(&workspaces) as _;
+        let (run, name) = (task.run, task.name);
+        let future = run(finder, task_stop.clone());
+        tasks.push(tokio::spawn(async move {
+            if let Err(e) = future.await {
+                eprintln!("ortus: hosted: {name} stopped: {e}");
+            }
+        }));
+    }
 
     let closer = {
         let (workspaces, stopping) = (Arc::clone(&workspaces), Arc::clone(&stopping));
@@ -249,6 +271,10 @@ pub async fn run_hosted(
     }
     println!("ortus: stopping");
     stopping.store(true, Ordering::SeqCst);
+    let _ = stop_tasks.send(true);
+    for task in tasks {
+        let _ = task.await;
+    }
     closer.abort();
     if let Some(worker) = worker {
         let _ = worker.await;

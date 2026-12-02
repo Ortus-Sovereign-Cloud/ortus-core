@@ -81,6 +81,32 @@ pub struct RoleTask {
 /// Tells a role task to stop.
 pub type Stop = tokio::sync::watch::Receiver<bool>;
 
+/// Finds the workspace a connection to a shared listener is for, in
+/// hosted Ortus (one program, many workspaces): by the domain of a mail
+/// address (`ana@alpha.ortus.cc`) or a host name.
+pub trait Finder: Send + Sync {
+    /// The open workspace `domain` belongs to, opened if it was closed;
+    /// `None` when it names none.
+    fn by_domain<'a>(
+        &'a self,
+        domain: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Arc<Instance>>, String>>;
+    /// The host name the shared mail listeners greet with.
+    fn mail_host(&self) -> String;
+}
+
+/// What runs a [`HostedTask`] until `Stop`.
+pub type HostedRun = fn(Arc<dyn Finder>, Stop) -> BoxFuture<'static, Result<(), String>>;
+
+/// Work an app does for one role once for every workspace of hosted
+/// Ortus, such as the one SMTP listener that finds each message's
+/// workspace from its recipients.
+pub struct HostedTask {
+    pub role: Role,
+    pub name: &'static str,
+    pub run: HostedRun,
+}
+
 /// A kind of background job and what runs it. The kind must start with
 /// the app's id and a dot: `mail.send`.
 pub struct JobKind {
@@ -150,6 +176,12 @@ pub trait App: Send + Sync + 'static {
 
     /// The listeners and loops the app runs for each role.
     fn role_tasks(&self) -> Vec<RoleTask> {
+        Vec::new()
+    }
+
+    /// The shared listeners the app runs in hosted Ortus, for every
+    /// workspace at once (its role tasks are not started there).
+    fn hosted_tasks(&self) -> Vec<HostedTask> {
         Vec::new()
     }
 

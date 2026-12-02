@@ -502,6 +502,26 @@ impl Workspaces {
     }
 }
 
+impl crate::app::Finder for Workspaces {
+    fn by_domain<'a>(
+        &'a self,
+        domain: &'a str,
+    ) -> crate::storage::BoxFuture<'a, Result<Option<Arc<Instance>>, String>> {
+        Box::pin(async move {
+            self.instance_for_host(domain.trim_end_matches('.'), crate::program::now_ms())
+                .await
+        })
+    }
+
+    fn mail_host(&self) -> String {
+        self.base
+            .var("ORTUS_MAIL_HOSTNAME")
+            .unwrap_or_else(|| format!("mx.{}", self.settings.domain))
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+    }
+}
+
 /// The HTTP application of hosted Ortus: each request goes to its
 /// workspace's own application, found from the host name.
 #[derive(Clone)]
