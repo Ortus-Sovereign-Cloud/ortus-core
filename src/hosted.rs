@@ -292,7 +292,14 @@ pub struct Workspaces {
     directory: Directory,
     apps: Vec<Arc<dyn App>>,
     open: Mutex<HashMap<String, Arc<Open>>>,
+    /// At most this many open at once: past it, the least recently used
+    /// that no request holds are closed (memory, threads, open files).
+    max_open: std::sync::atomic::AtomicUsize,
 }
+
+/// Open workspaces at most, unless set otherwise (about 2.3 MB and two
+/// threads each, measured).
+pub const MAX_OPEN: usize = 2000;
 
 impl Workspaces {
     pub async fn new(
@@ -307,6 +314,7 @@ impl Workspaces {
             directory,
             apps,
             open: Mutex::new(HashMap::new()),
+            max_open: std::sync::atomic::AtomicUsize::new(MAX_OPEN),
         }))
     }
 
@@ -356,10 +364,43 @@ impl Workspaces {
             app,
             last_used: AtomicI64::new(now_ms),
         });
-        let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
-        // Two first requests at once: the first one opened wins.
-        let kept = map.entry(ws.id.clone()).or_insert(open);
-        Ok(Arc::clone(kept))
+        let (kept, evicted) = {
+            let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
+            // Two first requests at once: the first one opened wins.
+            let kept = Arc::clone(map.entry(ws.id.clone()).or_insert(open));
+            (
+                kept,
+                Self::evict(&mut map, self.max_open.load(Ordering::Relaxed)),
+            )
+        };
+        if !evicted.is_empty() {
+            self.plan_wakes(evicted, now_ms).await;
+        }
+        Ok(kept)
+    }
+
+    /// Sets how many workspaces may be open at once.
+    pub fn set_max_open(&self, n: usize) {
+        self.max_open.store(n.max(1), Ordering::Relaxed);
+    }
+
+    /// Closes the least recently used workspaces no request holds until at
+    /// most `max` are open; returns them.
+    fn evict(map: &mut HashMap<String, Arc<Open>>, max: usize) -> Vec<(String, Arc<Instance>)> {
+        if map.len() <= max {
+            return Vec::new();
+        }
+        let mut idle: Vec<(i64, String)> = map
+            .iter()
+            .filter(|(_, open)| Arc::strong_count(open) == 1)
+            .map(|(id, open)| (open.last_used.load(Ordering::Relaxed), id.clone()))
+            .collect();
+        idle.sort();
+        let over = map.len() - max;
+        idle.into_iter()
+            .take(over)
+            .filter_map(|(_, id)| map.remove(&id).map(|open| (id, Arc::clone(&open.instance))))
+            .collect()
     }
 
     /// The open workspace a request is for: `None` when its host names no

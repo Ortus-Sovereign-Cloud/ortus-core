@@ -237,3 +237,50 @@ fn a_workspace_in_use_is_not_closed() {
     drop((alpha, found));
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Past the most that may be open, the least recently used workspace that
+/// no request holds is closed (and plans its next wake).
+#[test]
+fn past_the_most_open_the_least_recently_used_closes() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    workspaces.set_max_open(2);
+    let open = |name: &str, at: i64| {
+        drop(
+            rt.block_on(workspaces.instance_for_host(&format!("{name}.ortus.test"), at))
+                .unwrap()
+                .unwrap(),
+        )
+    };
+    for (n, name) in ["alpha", "beta", "gamma"].iter().enumerate() {
+        drop(rt.block_on(workspaces.create(name, n as i64 + 1)).unwrap());
+    }
+    // gamma opened third: alpha, used longest ago, closed.
+    assert_eq!(2, workspaces.open_count());
+    // alpha again: beta is now the oldest.
+    open("alpha", 4);
+    assert_eq!(2, workspaces.open_count());
+    let mut still: Vec<String> = workspaces
+        .close_idle(i64::MAX)
+        .into_iter()
+        .map(|(_, instance)| instance.config.public_url.clone())
+        .collect();
+    still.sort();
+    assert_eq!(
+        vec!["http://alpha.ortus.test", "http://gamma.ortus.test"],
+        still
+    );
+    std::fs::remove_dir_all(&root).ok();
+}

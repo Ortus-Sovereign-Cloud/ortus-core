@@ -199,7 +199,17 @@ pub async fn run_hosted(
     let roles = config.roles.clone();
     let hosted_tasks: Vec<crate::app::HostedTask> =
         apps.iter().flat_map(|app| app.hosted_tasks()).collect();
+    let max_open = config
+        .var("ORTUS_HOSTED_MAX_OPEN")
+        .map(|v| {
+            v.parse::<usize>()
+                .map_err(|_| "ORTUS_HOSTED_MAX_OPEN is a number".to_string())
+        })
+        .transpose()?;
     let workspaces = crate::hosted::Workspaces::new(config, settings, apps).await?;
+    if let Some(n) = max_open {
+        workspaces.set_max_open(n);
+    }
     let stopping = Arc::new(AtomicBool::new(false));
 
     // The apps' shared listeners (mail), for every workspace at once.
