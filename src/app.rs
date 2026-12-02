@@ -93,6 +93,9 @@ pub trait Finder: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<Arc<Instance>>, String>>;
     /// The host name the shared mail listeners greet with.
     fn mail_host(&self) -> String;
+    /// Says a connection still uses `instance` (a mail app waiting in
+    /// IDLE for hours), so its workspace is not closed under it.
+    fn in_use(&self, _instance: &Instance) {}
 }
 
 /// What runs a [`HostedTask`] until `Stop`.

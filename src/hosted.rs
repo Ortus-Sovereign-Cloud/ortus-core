@@ -513,6 +513,22 @@ impl crate::app::Finder for Workspaces {
         })
     }
 
+    fn in_use(&self, instance: &Instance) {
+        // A workspace's data directory is named by its id.
+        let Some(id) = instance
+            .config
+            .data_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+        else {
+            return;
+        };
+        if let Some(open) = self.open.lock().unwrap_or_else(|p| p.into_inner()).get(id) {
+            open.last_used
+                .store(crate::program::now_ms(), Ordering::Relaxed);
+        }
+    }
+
     fn mail_host(&self) -> String {
         self.base
             .var("ORTUS_MAIL_HOSTNAME")

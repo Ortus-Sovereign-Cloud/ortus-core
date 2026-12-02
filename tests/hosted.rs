@@ -192,3 +192,48 @@ fn two_workspaces_in_one_program_never_see_each_other() {
     );
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A connection that says it still uses a workspace keeps it open.
+#[test]
+fn a_workspace_in_use_is_not_closed() {
+    use ortus_core::app::Finder;
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (_, alpha) = rt.block_on(workspaces.create("alpha", 1)).unwrap();
+    // Opened at t = 1: idle since then.
+    workspaces.in_use(&alpha);
+    assert_eq!(
+        0,
+        workspaces.close_idle(1000).len(),
+        "used just now, by a connection"
+    );
+    assert_eq!(1, workspaces.close_idle(i64::MAX).len());
+    assert_eq!(
+        "mx.ortus.test",
+        workspaces.mail_host(),
+        "the shared listeners' name"
+    );
+    let found = rt
+        .block_on(workspaces.by_domain("Alpha.Ortus.Test."))
+        .unwrap()
+        .expect("a mail domain finds its workspace");
+    assert_eq!(alpha.config.data_dir, found.config.data_dir);
+    assert!(rt
+        .block_on(workspaces.by_domain("ortus.test"))
+        .unwrap()
+        .is_none());
+    drop((alpha, found));
+    std::fs::remove_dir_all(&root).ok();
+}
