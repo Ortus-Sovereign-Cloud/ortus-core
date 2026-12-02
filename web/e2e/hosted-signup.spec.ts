@@ -93,4 +93,13 @@ test("someone signs up for a workspace and lands in it as its owner", async ({
     email: `olena@${workspace}.localhost`,
     role: "owner",
   });
+
+  // Its owner can leave, and delete the whole workspace (hosted only).
+  await page.goto(`http://${workspace}.localhost:${hostedPort}/settings`);
+  await expect(
+    page.getByRole("heading", { name: en["leave.title"] }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: en["leave.workspaceTitle"] }),
+  ).toBeVisible();
 });

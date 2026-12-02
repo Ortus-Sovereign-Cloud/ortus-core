@@ -2621,6 +2621,48 @@
         ]
       }
     },
+    "/api/v1/me/delete": {
+      "post": {
+        "description": "For anyone signed in.",
+        "operationId": "deleteMyAccount",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Delete one's own account and everything of it: {confirm, one's address typed}. Needs a recent proof (step-up). Not the last owner, nor someone under a retention hold.",
+        "tags": [
+          "people"
+        ]
+      }
+    },
     "/api/v1/me/passkeys": {
       "post": {
         "description": "For anyone signed in.",

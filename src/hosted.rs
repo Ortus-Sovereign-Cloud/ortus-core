@@ -719,12 +719,16 @@ async fn delete_workspace(
     request: &Request,
 ) -> Response {
     let instance = &open.instance;
-    match crate::auth::check(request, instance, crate::auth::Access::Owner).await {
-        Ok(_) => {}
-        Err(crate::auth::Refusal::SignIn) => {
+    let session = match crate::auth::check(request, instance, crate::auth::Access::Owner).await {
+        Ok(Some(session)) => session,
+        Ok(None) | Err(crate::auth::Refusal::SignIn) => {
             return crate::api::ApiError::sign_in().response(request)
         }
         Err(_) => return crate::api::ApiError::forbidden().response(request),
+    };
+    // Cannot be undone: a recent proof that it is the owner.
+    if let Err(e) = crate::auth::step_up::require(instance.store.as_ref(), &session).await {
+        return e.response(request);
     }
     let Some(name) = host_of(request).and_then(|h| workspaces.name_of(&h)) else {
         return not_found(request);

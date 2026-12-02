@@ -346,6 +346,8 @@ async fn site(_: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> 
         "signup_open": config.signup.open,
         "account_days": config.signup.open.then_some(config.signup.account_days),
         "quota_mb": config.signup.open.then_some(config.signup.quota_mb),
+        // A workspace of hosted Ortus: its owner can delete it.
+        "hosted": matches!(config.vars, crate::config::Vars::Own(_)),
     })))
 }
 

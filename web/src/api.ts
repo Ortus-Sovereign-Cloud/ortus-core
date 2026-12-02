@@ -145,6 +145,8 @@ export interface Site {
   signup_open: boolean;
   account_days: number | null;
   quota_mb: number | null;
+  /** A workspace of hosted Ortus (its owner can delete it). */
+  hosted?: boolean;
 }
 
 export async function site(): Promise<Site> {

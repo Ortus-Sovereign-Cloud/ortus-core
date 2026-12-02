@@ -850,6 +850,73 @@ async fn remove(
     Ok(ok(&json!({ "removed": user.id })))
 }
 
+#[derive(Deserialize)]
+struct Leaving {
+    /// One's own address, typed: deleting cannot be undone.
+    confirm: String,
+}
+
+/// Deletes one's own account and everything of it, after a recent proof
+/// that it is them. Not the last owner (they delete the workspace, or make
+/// someone else an owner first), and not under a retention hold.
+async fn leave(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
+    let session = super::current(request, ortus)
+        .await
+        .ok_or_else(ApiError::sign_in)?;
+    let store = ortus.store.as_ref();
+    super::step_up::require(store, &session).await?;
+    let me = session.user;
+    let input: Leaving = body(request)?;
+    if !input.confirm.trim().eq_ignore_ascii_case(&me.email) {
+        return Err(ApiError::bad_request("Type your address to confirm."));
+    }
+    if me.role == Role::Owner && owners(store).await? <= 1 {
+        return Err(ApiError {
+            status: 409,
+            code: "last_owner",
+            message: "You are the only owner: make someone else an owner first, or delete the whole workspace.".into(),
+        });
+    }
+    let held = !store
+        .query(
+            &format!("{} AND t.target = $1", crate::retention::PERSON_HELD_SQL),
+            &[me.id.as_str().into()],
+        )
+        .await?
+        .is_empty();
+    if held {
+        return Err(ApiError {
+            status: 409,
+            code: "on_hold",
+            message: "A retention hold keeps your data for now; ask an administrator.".into(),
+        });
+    }
+    let now = now_ms();
+    let mut tx = store.begin().await?;
+    let rules = crate::retention::read_rules(tx.as_mut(), now).await?;
+    super::signup::erase_in(tx.as_mut(), ortus, &me.id, &rules)
+        .await
+        .map_err(|e| {
+            eprintln!("ortus: deleting {}: {e}", me.id);
+            ApiError::internal()
+        })?;
+    crate::audit::record_in(
+        tx.as_mut(),
+        &crate::audit::Event::new("people.left", crate::audit::Outcome::Done)
+            .by(&me.id)
+            .on(&me.id)
+            .with(json!({ "email": me.email, "name": me.name })),
+        now,
+    )
+    .await
+    .map_err(|e| {
+        eprintln!("ortus: deleting {}: {e}", me.id);
+        ApiError::internal()
+    })?;
+    tx.commit().await?;
+    Ok(ok(&json!({ "deleted": me.id })))
+}
+
 /// A new link for someone invited (the old one stops working): sent again
 /// ({send_to} to a personal address, else to where the last letter went),
 /// or only shown ({send: false}).
@@ -1053,6 +1120,7 @@ h!(h_new_link, new_link, params);
 h!(h_withdraw, withdraw, params);
 h!(h_devices, devices, params);
 h!(h_remove, remove, params);
+h!(h_leave, leave);
 h!(h_accept, accept, connection);
 h!(h_groups, groups);
 
@@ -1079,6 +1147,7 @@ pub fn routes() -> Vec<Route> {
         r(Method::Post, "/admin/users/:id/reset", "resetSignIn", "Sign a person out everywhere, remove their sign-in methods and make a new invitation: {send, send_to}, both optional.", Access::Admin, h_reset),
         r(Method::Post, "/admin/users/:id/invitation", "renewInvitation", "A new link for someone invited (the old one stops working): {send (default true), send_to}.", Access::Admin, h_new_link),
         r(Method::Delete, "/admin/users/:id/invitation", "withdrawInvitation", "Withdraw someone's invitation: its link stops working.", Access::Admin, h_withdraw),
+        r(Method::Post, "/me/delete", "deleteMyAccount", "Delete one's own account and everything of it: {confirm, one's address typed}. Needs a recent proof (step-up). Not the last owner, nor someone under a retention hold.", Access::Signed, h_leave),
         r(Method::Delete, "/admin/users/:id", "removePerson", "Remove a person and everything of theirs (owners only): {confirm, their address typed again}. Not yourself, the last owner, or someone under a retention hold.", Access::Admin, h_remove),
         r(Method::Get, "/admin/users/:id/devices", "listPersonDevices", "Where a person is signed in.", Access::Admin, h_devices),
         r(Method::Get, "/admin/groups", "listGroups", "The groups and how many people are in each.", Access::Admin, h_groups),
