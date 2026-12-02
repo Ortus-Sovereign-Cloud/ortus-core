@@ -892,7 +892,8 @@ impl Workspaces {
         }
         let config = workspace_config(&self.base, &self.settings, ws);
         std::fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
-        let instance = Instance::open_with_key(config, self.apps.clone(), now_ms, None).await?;
+        let key = workspace_key(&self.base, &ws.id, &config.data_dir);
+        let instance = Instance::open_with_key(config, self.apps.clone(), now_ms, key).await?;
         instance.set_limits(crate::plans::limits(
             &self.directory.plan(&ws.id).await?,
             now_ms,
@@ -1017,7 +1018,10 @@ impl Workspaces {
         if !matches!(config.files, FileStore::Local { .. }) {
             return Err("its files are in an object store: move them aside by hand first".into());
         }
-        let keys = crate::secrets::Keyring::load(&config.data_dir, None)?;
+        let keys = crate::secrets::Keyring::load(
+            &config.data_dir,
+            workspace_key(&self.base, &ws.id, &config.data_dir),
+        )?;
         let dest = crate::points::destination(&config)?;
         crate::points::verify(&dest, point, &keys)
             .await
@@ -1254,6 +1258,31 @@ impl crate::app::Finder for Workspaces {
     }
 }
 
+/// The secrets key of a workspace that has no key file of its own: derived
+/// from the program's master key (`ORTUS_SECRETS_KEY`, newest first) and
+/// the workspace's id, one way (HMAC-SHA256), so the master key, kept
+/// where the operator keeps secrets, brings every workspace's key back
+/// after the volume is lost; no workspace's key tells another's or the
+/// master. A workspace with its own `secrets.key` keeps it.
+pub fn workspace_key(base: &Config, id: &str, data_dir: &std::path::Path) -> Option<String> {
+    use base64::Engine;
+    if data_dir.join("secrets.key").exists() {
+        return None;
+    }
+    let master = base.var("ORTUS_SECRETS_KEY")?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let derived: Vec<String> = master
+        .split(',')
+        .filter_map(|m| b64.decode(m.trim()).ok())
+        .map(|m| {
+            let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &m);
+            let tag = aws_lc_rs::hmac::sign(&key, format!("ortus workspace key:{id}").as_bytes());
+            b64.encode(tag.as_ref())
+        })
+        .collect();
+    (!derived.is_empty()).then(|| derived.join(","))
+}
+
 /// The HTTP application of hosted Ortus: each request goes to its
 /// workspace's own application, found from the host name.
 #[derive(Clone)]
@@ -1462,6 +1491,48 @@ mod tests {
             name: name.into(),
             state: "active".into(),
         }
+    }
+
+    #[test]
+    fn a_workspace_key_comes_from_the_master_key_one_way() {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut base = crate::instance::testing::every_app_on();
+        let dir = std::env::temp_dir().join(format!("ortus-key-{}", crate::auth::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            None,
+            workspace_key(&base, "wa", &dir),
+            "no master key: a file of its own"
+        );
+        let (new, old) = (b64.encode([1u8; 32]), b64.encode([2u8; 32]));
+        base.vars = Vars::Own(
+            [("ORTUS_SECRETS_KEY".to_string(), format!("{new},{old}"))]
+                .into_iter()
+                .collect(),
+        );
+        let a = workspace_key(&base, "wa", &dir).unwrap();
+        assert_eq!(
+            a,
+            workspace_key(&base, "wa", &dir).unwrap(),
+            "the same each time"
+        );
+        assert_ne!(
+            a,
+            workspace_key(&base, "wb", &dir).unwrap(),
+            "another workspace, another key"
+        );
+        let keys: Vec<&str> = a.split(',').collect();
+        assert_eq!(2, keys.len(), "one for each master key (rotation)");
+        assert!(
+            !a.contains(&new) && !a.contains(&old),
+            "not the master itself"
+        );
+        assert_eq!(32, b64.decode(keys[0]).unwrap().len());
+        // A workspace with its own key file keeps it.
+        std::fs::write(dir.join("secrets.key"), b64.encode([3u8; 32])).unwrap();
+        assert_eq!(None, workspace_key(&base, "wa", &dir));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -617,3 +617,56 @@ fn one_workspace_is_restored_to_a_restore_point() {
     drop(again);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// With a master key set, a workspace's key is derived from it: no key
+/// file on the volume, the same key when it opens again, another for
+/// another workspace.
+#[test]
+fn workspace_keys_come_back_from_the_master_key() {
+    use base64::Engine;
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = base(&root);
+    config.vars = ortus_core::config::Vars::Own(
+        [(
+            "ORTUS_SECRETS_KEY".to_string(),
+            base64::engine::general_purpose::STANDARD.encode([9u8; 32]),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(config, settings, Vec::new()))
+        .unwrap();
+    let (_, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    let (_, beta) = rt.block_on(workspaces.create("beta", 0)).unwrap();
+    assert!(
+        !alpha.config.data_dir.join("secrets.key").exists(),
+        "no key on the volume"
+    );
+    let key = alpha.keys.current_id().to_string();
+    assert_ne!(key, beta.keys.current_id(), "each its own");
+    let sealed = alpha.keys.seal(b"a secret");
+    drop((alpha, beta));
+    workspaces.close_idle(i64::MAX);
+    let again = rt
+        .block_on(workspaces.instance_for_host("alpha.ortus.test", 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(key, again.keys.current_id(), "the same key again");
+    assert_eq!(
+        b"a secret".to_vec(),
+        again.keys.open(sealed.as_bytes()).unwrap()
+    );
+    drop(again);
+    std::fs::remove_dir_all(&root).ok();
+}
