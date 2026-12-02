@@ -182,6 +182,10 @@ pub async fn answer(
     if method == "GET" && !path.starts_with("/api/") {
         return crate::web::front(&request.request_uri);
     }
+    // Stripe's events: signed, not from our client.
+    if method == "POST" && path == crate::hosted_billing::WEBHOOK_PATH {
+        return crate::hosted_billing::webhook(workspaces, request).await;
+    }
     let result = match (method.as_str(), path.as_str()) {
         ("GET", "/api/v1/hosted") => about(workspaces),
         ("GET", p) if p.starts_with("/api/v1/hosted/names/") => {

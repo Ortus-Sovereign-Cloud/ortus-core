@@ -1,0 +1,559 @@
+//! Billing of hosted Ortus through Stripe Managed Payments (Stripe sells
+//! to the buyer and handles VAT, receipts and disputes). Billing only
+//! ever sets a workspace's plan and seats; it never deletes or locks
+//! anything, and a lapsed subscription drops to the Free plan's limits.
+//!
+//! - A workspace's owner, on its own address: `GET /api/v1/workspace/billing`
+//!   (plan, seats used and bought, status), `POST .../billing/checkout`
+//!   (`{interval: month|year, seats}`: a Stripe Checkout Session for Team),
+//!   `POST .../billing/portal` (Stripe's customer portal: card, invoices,
+//!   cancel).
+//! - Stripe, at the front: `POST /api/v1/hosted/billing/stripe`. The
+//!   signature (`Stripe-Signature`, HMAC-SHA256 of `"<t>.<body>"`, `t`
+//!   within five minutes) is checked before anything is parsed; events
+//!   count once (by id) and in order per subscription (by `created`); an
+//!   event of the other mode (test or live) is ignored.
+//!
+//! Settings: `ORTUS_HOSTED_STRIPE_KEY` (secret or restricted key),
+//! `ORTUS_HOSTED_STRIPE_WEBHOOK_SECRET`, `ORTUS_HOSTED_STRIPE_LIVE=1` for
+//! live mode (test mode otherwise), `ORTUS_HOSTED_STRIPE_API` (tests).
+//! Prices are found by lookup key: `ortus_team_monthly`, `ortus_team_yearly`.
+
+use std::sync::Arc;
+
+use rust_web_server::prelude::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::api::{ok, ApiError};
+use crate::hosted::Workspaces;
+use crate::instance::Instance;
+use crate::program::now_ms;
+use crate::storage::Migration;
+
+/// What billing keeps in the directory's database.
+pub(crate) const MIGRATION: Migration = Migration {
+    version: 5,
+    name: "billing: each workspace's Stripe customer and subscription; events seen",
+    sql: "CREATE TABLE hosted_billing (
+        id TEXT PRIMARY KEY,
+        customer TEXT,
+        subscription TEXT,
+        status TEXT NOT NULL,
+        interval TEXT,
+        period_end BIGINT,
+        last_event BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+    );
+    CREATE INDEX hosted_billing_subscription ON hosted_billing (subscription);
+    CREATE TABLE hosted_billing_events (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        received_at BIGINT NOT NULL
+    )",
+};
+
+/// Where an owner manages billing, on the workspace's own address.
+pub const OWNER_PREFIX: &str = "/api/v1/workspace/billing";
+/// Where Stripe sends events, at the front.
+pub const WEBHOOK_PATH: &str = "/api/v1/hosted/billing/stripe";
+
+/// Statuses under which a subscription keeps its plan.
+const PAYING: &[&str] = &["active", "trialing", "past_due"];
+
+struct Stripe {
+    key: String,
+    api: String,
+    live: bool,
+}
+
+fn stripe(workspaces: &Workspaces) -> Option<Stripe> {
+    let base = workspaces.base();
+    Some(Stripe {
+        key: base.var("ORTUS_HOSTED_STRIPE_KEY")?,
+        api: base
+            .var("ORTUS_HOSTED_STRIPE_API")
+            .unwrap_or_else(|| "https://api.stripe.com".into())
+            .trim_end_matches('/')
+            .to_string(),
+        live: base
+            .var("ORTUS_HOSTED_STRIPE_LIVE")
+            .is_some_and(|v| v == "1"),
+    })
+}
+
+fn error(status: u16, code: &'static str, message: &str) -> ApiError {
+    ApiError {
+        status,
+        code,
+        message: message.into(),
+    }
+}
+
+fn off() -> ApiError {
+    error(
+        503,
+        "billing_off",
+        "Buying is not open yet on this installation.",
+    )
+}
+
+/// `a=1&b=2`, each name and value percent-encoded.
+fn form_encode(form: &[(String, String)]) -> String {
+    let encode = |text: &str| -> String {
+        text.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    form.iter()
+        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+impl Stripe {
+    /// A form-encoded call to Stripe's API; its JSON answer.
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        form: &[(String, String)],
+    ) -> Result<Value, ApiError> {
+        let client = crate::http::client().map_err(|e| {
+            eprintln!("ortus: billing: {e}");
+            ApiError::internal()
+        })?;
+        let encoded = form_encode(form);
+        let request = match method {
+            "GET" => client.get(format!("{}{path}?{encoded}", self.api)),
+            _ => client
+                .post(format!("{}{path}", self.api))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(encoded),
+        };
+        let response = request
+            .bearer_auth(&self.key)
+            .header("Stripe-Version", "2026-10-28.endive")
+            .send()
+            .await
+            .map_err(|e| {
+                eprintln!("ortus: billing: Stripe: {e}");
+                error(
+                    502,
+                    "billing_unreachable",
+                    "The payment service did not answer. Try again in a while.",
+                )
+            })?;
+        let status = response.status();
+        let body: Value = response
+            .bytes()
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Value::Null);
+        if !status.is_success() {
+            eprintln!(
+                "ortus: billing: Stripe {path}: {status} {}",
+                body["error"]["message"].as_str().unwrap_or_default()
+            );
+            return Err(error(
+                502,
+                "billing_refused",
+                "The payment service refused. Try again, or write to support.",
+            ));
+        }
+        Ok(body)
+    }
+
+    /// The price with `lookup_key`.
+    async fn price(&self, lookup_key: &str) -> Result<String, ApiError> {
+        let prices = self
+            .call(
+                "GET",
+                "/v1/prices",
+                &[
+                    ("lookup_keys[]".into(), lookup_key.into()),
+                    ("active".into(), "true".into()),
+                ],
+            )
+            .await?;
+        prices["data"][0]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| {
+                eprintln!("ortus: billing: no active price with lookup key {lookup_key}");
+                off()
+            })
+    }
+}
+
+// --- The owner's side ---
+
+/// Answers an owner's billing call on their workspace's address.
+pub async fn owner(
+    workspaces: &Workspaces,
+    instance: &Arc<Instance>,
+    request: &Request,
+) -> Response {
+    match owner_call(workspaces, instance, request).await {
+        Ok(response) => response,
+        Err(e) => e.response(request),
+    }
+}
+
+async fn owner_call(
+    workspaces: &Workspaces,
+    instance: &Arc<Instance>,
+    request: &Request,
+) -> Result<Response, ApiError> {
+    let session = match crate::auth::check(request, instance, crate::auth::Access::Owner).await {
+        Ok(Some(session)) => session,
+        Ok(None) | Err(crate::auth::Refusal::SignIn) => return Err(ApiError::sign_in()),
+        Err(crate::auth::Refusal::NotFromClient) => {
+            return Err(error(
+                403,
+                "not_from_client",
+                "Changes must come from the Ortus client (X-Requested-With: ortus).",
+            ))
+        }
+        Err(_) => return Err(ApiError::forbidden()),
+    };
+    let id = workspace_id(instance).ok_or_else(ApiError::internal)?;
+    let directory = workspaces.directory();
+    let path = request
+        .request_uri
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let method = request.method.to_ascii_uppercase();
+    match (method.as_str(), path.trim_start_matches(OWNER_PREFIX)) {
+        ("GET", "" | "/") => {
+            let plan = directory.plan(&id).await.map_err(internal)?;
+            let billing = directory.billing(&id).await.map_err(internal)?;
+            let used = crate::plans::seats_used(instance.store.as_ref()).await?;
+            let limits = instance.limits();
+            Ok(ok(&json!({
+                "plan": limits.plan,
+                "seats": limits.seats,
+                "seats_used": used,
+                "seats_bought": plan.seats,
+                "storage_bytes": limits.storage_bytes,
+                "stored_bytes": crate::plans::stored_bytes(instance).await,
+                "status": billing.as_ref().map(|b| b.status.clone()),
+                "interval": billing.as_ref().and_then(|b| b.interval.clone()),
+                "period_end": billing.as_ref().and_then(|b| b.period_end),
+                "can_buy": stripe(workspaces).is_some(),
+                "unlimited": limits.is_unlimited(),
+            })))
+        }
+        ("POST", "/checkout") => {
+            #[derive(Deserialize)]
+            struct Buy {
+                interval: String,
+                seats: i64,
+            }
+            let input: Buy = crate::api::body(request)?;
+            let stripe = stripe(workspaces).ok_or_else(off)?;
+            let used = crate::plans::seats_used(instance.store.as_ref()).await?;
+            if input.seats < used.max(1) || input.seats > 10_000 {
+                return Err(error(
+                    400,
+                    "seats",
+                    &format!("Buy at least the {used} seats in use."),
+                ));
+            }
+            let lookup = match input.interval.as_str() {
+                "month" => "ortus_team_monthly",
+                "year" => "ortus_team_yearly",
+                _ => return Err(ApiError::bad_request("The interval is month or year.")),
+            };
+            let price = stripe.price(lookup).await?;
+            let contact = directory.contact(&id).await.map_err(internal)?;
+            let back = format!("{}/admin/billing", instance.config.public_url);
+            let mut form = vec![
+                ("mode".to_string(), "subscription".to_string()),
+                ("managed_payments[enabled]".into(), "true".into()),
+                ("line_items[0][price]".into(), price),
+                ("line_items[0][quantity]".into(), input.seats.to_string()),
+                ("client_reference_id".into(), id.clone()),
+                ("metadata[workspace]".into(), id.clone()),
+                ("subscription_data[metadata][workspace]".into(), id.clone()),
+                ("success_url".into(), format!("{back}?bought")),
+                ("cancel_url".into(), back),
+            ];
+            if let Some(customer) = directory
+                .billing(&id)
+                .await
+                .map_err(internal)?
+                .and_then(|b| b.customer)
+            {
+                form.push(("customer".into(), customer));
+            } else if let Some(email) = contact.or_else(|| Some(session.user.email.clone())) {
+                form.push(("customer_email".into(), email));
+            }
+            let made = stripe.call("POST", "/v1/checkout/sessions", &form).await?;
+            let url = made["url"].as_str().ok_or_else(ApiError::internal)?;
+            Ok(ok(&json!({ "url": url })))
+        }
+        ("POST", "/portal") => {
+            let stripe = stripe(workspaces).ok_or_else(off)?;
+            let customer = directory
+                .billing(&id)
+                .await
+                .map_err(internal)?
+                .and_then(|b| b.customer)
+                .ok_or_else(|| {
+                    error(409, "no_customer", "This workspace has bought nothing yet.")
+                })?;
+            let made = stripe
+                .call(
+                    "POST",
+                    "/v1/billing_portal/sessions",
+                    &[
+                        ("customer".into(), customer),
+                        (
+                            "return_url".into(),
+                            format!("{}/admin/billing", instance.config.public_url),
+                        ),
+                    ],
+                )
+                .await?;
+            let url = made["url"].as_str().ok_or_else(ApiError::internal)?;
+            Ok(ok(&json!({ "url": url })))
+        }
+        _ => Err(ApiError::not_found("There is nothing here.")),
+    }
+}
+
+fn internal(e: String) -> ApiError {
+    eprintln!("ortus: billing: {e}");
+    ApiError::internal()
+}
+
+/// A hosted workspace's id: its data directory's name.
+fn workspace_id(instance: &Instance) -> Option<String> {
+    instance
+        .config
+        .data_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+}
+
+// --- Stripe's side ---
+
+/// Whether `header` (`t=…,v1=…`) signs `body` with `secret`, within five
+/// minutes of `now_ms`.
+pub fn signed(header: &str, body: &[u8], secret: &str, now_ms: i64) -> bool {
+    let mut at = None;
+    let mut signatures = Vec::new();
+    for part in header.split(',') {
+        match part.trim().split_once('=') {
+            Some(("t", t)) => at = t.parse::<i64>().ok(),
+            Some(("v1", v)) => signatures.push(v.to_string()),
+            _ => {}
+        }
+    }
+    let Some(at) = at else { return false };
+    if (now_ms / 1000 - at).abs() > 300 {
+        return false;
+    }
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, secret.as_bytes());
+    let mut signed_payload = format!("{at}.").into_bytes();
+    signed_payload.extend_from_slice(body);
+    let expected = hex::encode(aws_lc_rs::hmac::sign(&key, &signed_payload).as_ref());
+    signatures.iter().any(|s| {
+        s.len() == expected.len()
+            && s.bytes()
+                .zip(expected.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+    })
+}
+
+/// Answers one delivery from Stripe at the front.
+pub async fn webhook(workspaces: &Workspaces, request: &Request) -> Response {
+    let answer = |status: u16, outcome: &str| {
+        Response::get_response(
+            if status == 200 {
+                STATUS_CODE_REASON_PHRASE.n200_ok
+            } else if status == 400 {
+                STATUS_CODE_REASON_PHRASE.n400_bad_request
+            } else {
+                STATUS_CODE_REASON_PHRASE.n500_internal_server_error
+            },
+            None,
+            Some(vec![rust_web_server::range::Range::get_content_range(
+                json!({ "outcome": outcome }).to_string().into_bytes(),
+                "application/json".into(),
+            )]),
+        )
+    };
+    let (Some(stripe), Some(secret)) = (
+        stripe(workspaces),
+        workspaces.base().var("ORTUS_HOSTED_STRIPE_WEBHOOK_SECRET"),
+    ) else {
+        return answer(400, "billing_off");
+    };
+    let header = request
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("stripe-signature"))
+        .map(|h| h.value.to_string())
+        .unwrap_or_default();
+    let body = request.body.as_bytes();
+    // Before anything is parsed.
+    if !signed(&header, body, &secret, now_ms()) {
+        return answer(400, "bad_signature");
+    }
+    let Ok(event) = serde_json::from_slice::<Value>(body) else {
+        return answer(400, "bad_event");
+    };
+    match apply(workspaces, &stripe, &event).await {
+        Ok(outcome) => answer(200, outcome),
+        Err(e) => {
+            // Stripe sends it again.
+            eprintln!("ortus: billing: {e}");
+            answer(500, "error")
+        }
+    }
+}
+
+/// Applies one verified event; answers what came of it.
+async fn apply(
+    workspaces: &Workspaces,
+    stripe: &Stripe,
+    event: &Value,
+) -> Result<&'static str, String> {
+    let directory = workspaces.directory();
+    let id = event["id"].as_str().unwrap_or_default();
+    let kind = event["type"].as_str().unwrap_or_default();
+    let created = event["created"].as_i64().unwrap_or(0);
+    if event["livemode"].as_bool() != Some(stripe.live) {
+        return Ok("other_mode");
+    }
+    if !directory.first_time(id, kind, now_ms()).await? {
+        return Ok("duplicate");
+    }
+    let object = &event["data"]["object"];
+    let outcome = match kind {
+        "checkout.session.completed" => {
+            let ws = object["client_reference_id"].as_str().unwrap_or_default();
+            if !directory.exists(ws).await? {
+                return directory
+                    .outcome(id, "unmatched")
+                    .await
+                    .map(|_| "unmatched");
+            }
+            directory
+                .link_billing(
+                    ws,
+                    object["customer"].as_str(),
+                    object["subscription"].as_str(),
+                    now_ms(),
+                )
+                .await?;
+            "linked"
+        }
+        k if k.starts_with("customer.subscription.") => {
+            let subscription = object["id"].as_str().unwrap_or_default();
+            let named = object["metadata"]["workspace"].as_str().unwrap_or_default();
+            let ws = if directory.exists(named).await? {
+                Some(named.to_string())
+            } else {
+                directory.by_subscription(subscription).await?
+            };
+            let Some(ws) = ws else {
+                return directory
+                    .outcome(id, "unmatched")
+                    .await
+                    .map(|_| "unmatched");
+            };
+            let status = match k {
+                "customer.subscription.deleted" => "canceled",
+                "customer.subscription.paused" => "paused",
+                _ => object["status"].as_str().unwrap_or("incomplete"),
+            };
+            let item = &object["items"]["data"][0];
+            let seats = item["quantity"].as_i64().unwrap_or(1);
+            let interval = item["price"]["recurring"]["interval"].as_str();
+            let period_end = item["current_period_end"]
+                .as_i64()
+                .or(object["current_period_end"].as_i64())
+                .map(|s| s * 1000);
+            if !directory
+                .subscription_update(
+                    &ws,
+                    object["customer"].as_str(),
+                    subscription,
+                    status,
+                    interval,
+                    period_end,
+                    created,
+                    now_ms(),
+                )
+                .await?
+            {
+                return directory.outcome(id, "stale").await.map(|_| "stale");
+            }
+            let paying = PAYING.contains(&status);
+            let plan = directory.plan(&ws).await?;
+            directory
+                .set_plan_by_id(
+                    &ws,
+                    if paying { "team" } else { "free" },
+                    if paying { seats } else { 0 },
+                    plan.storage_addon_gb,
+                )
+                .await?;
+            workspaces.refresh_limits(&ws, now_ms()).await?;
+            if paying {
+                "team"
+            } else {
+                "free"
+            }
+        }
+        "invoice.payment_failed" | "invoice.paid" => {
+            let subscription = object["subscription"]
+                .as_str()
+                .or(object["parent"]["subscription_details"]["subscription"].as_str())
+                .unwrap_or_default();
+            match directory.by_subscription(subscription).await? {
+                Some(ws) => {
+                    directory
+                        .set_billing_status(
+                            &ws,
+                            if kind == "invoice.paid" {
+                                "active"
+                            } else {
+                                "past_due"
+                            },
+                            now_ms(),
+                        )
+                        .await?;
+                    "status"
+                }
+                None => "unmatched",
+            }
+        }
+        _ => "ignored",
+    };
+    directory.outcome(id, outcome).await?;
+    Ok(outcome)
+}
+
+/// A workspace's billing row.
+#[derive(Clone, Debug)]
+pub struct Billing {
+    pub customer: Option<String>,
+    pub subscription: Option<String>,
+    pub status: String,
+    pub interval: Option<String>,
+    pub period_end: Option<i64>,
+}

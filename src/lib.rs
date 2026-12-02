@@ -18,6 +18,7 @@ pub mod files;
 pub mod first_run;
 pub mod form;
 pub mod hosted;
+pub mod hosted_billing;
 pub mod hosted_console;
 pub mod hosted_front;
 pub mod http;

@@ -135,6 +135,14 @@ test("the operators' own workspace has the owner console", async ({
     page.getByRole("navigation", { name: en["shell.apps"] }),
   ).toBeVisible();
 
+  // Plan and billing: Free, buying not open here (no Stripe).
+  await page.goto(`http://ops.localhost:${hostedPort}/admin/billing`);
+  await expect(
+    page.getByRole("heading", { name: en["billing.title"] }),
+  ).toBeVisible();
+  await expect(page.getByText(en["billing.off"])).toBeVisible();
+  expect(await axe(page)).toEqual([]);
+
   await page.goto(`http://ops.localhost:${hostedPort}/admin/workspaces`);
   await expect(
     page.getByRole("heading", { name: en["console.title"] }),

@@ -119,6 +119,7 @@ const DIRECTORY_SCHEMA: crate::storage::Schema = crate::storage::Schema {
                 measured_at BIGINT NOT NULL
             )",
         },
+        crate::hosted_billing::MIGRATION,
     ],
 };
 
@@ -348,6 +349,187 @@ impl Directory {
             .iter()
             .filter_map(|r| r.text(0).map(str::to_string))
             .collect())
+    }
+
+    /// Whether a workspace with id `id` exists (in any state).
+    pub async fn exists(&self, id: &str) -> Result<bool, String> {
+        if id.is_empty() {
+            return Ok(false);
+        }
+        Ok(!self
+            .store
+            .query(
+                "SELECT 1 FROM hosted_workspaces WHERE id = $1",
+                &[id.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty())
+    }
+
+    /// The owner's own address of workspace `id`.
+    pub async fn contact(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .store
+            .query(
+                "SELECT contact FROM hosted_workspaces WHERE id = $1",
+                &[id.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .first()
+            .and_then(|r| r.text(0).map(str::to_string)))
+    }
+
+    /// Puts workspace `id` on a plan (billing: by id, any state).
+    pub async fn set_plan_by_id(
+        &self,
+        id: &str,
+        plan: &str,
+        seats: i64,
+        storage_addon_gb: i64,
+    ) -> Result<(), String> {
+        self.store
+            .execute(
+                "UPDATE hosted_workspaces SET plan = $1, seats = $2, storage_addon_gb = $3 WHERE id = $4",
+                &[plan.into(), seats.max(0).into(), storage_addon_gb.max(0).into(), id.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Workspace `id`'s billing, if it ever bought.
+    pub async fn billing(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::hosted_billing::Billing>, String> {
+        let rows = self
+            .store
+            .query(
+                "SELECT customer, subscription, status, interval, period_end FROM hosted_billing WHERE id = $1",
+                &[id.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(rows.first().map(|r| crate::hosted_billing::Billing {
+            customer: r.text(0).map(str::to_string),
+            subscription: r.text(1).map(str::to_string),
+            status: r.text(2).unwrap_or_default().to_string(),
+            interval: r.text(3).map(str::to_string),
+            period_end: r.int(4),
+        }))
+    }
+
+    /// The workspace a Stripe subscription pays for.
+    pub async fn by_subscription(&self, subscription: &str) -> Result<Option<String>, String> {
+        if subscription.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .query(
+                "SELECT id FROM hosted_billing WHERE subscription = $1",
+                &[subscription.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .first()
+            .and_then(|r| r.text(0).map(str::to_string)))
+    }
+
+    /// Records a finished checkout: the customer and subscription of `id`.
+    pub async fn link_billing(
+        &self,
+        id: &str,
+        customer: Option<&str>,
+        subscription: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.store
+            .execute(
+                "INSERT INTO hosted_billing (id, customer, subscription, status, last_event, updated_at) VALUES ($1, $2, $3, 'incomplete', 0, $4) ON CONFLICT (id) DO UPDATE SET customer = COALESCE($2, hosted_billing.customer), subscription = COALESCE($3, hosted_billing.subscription), updated_at = $4",
+                &[id.into(), customer.into(), subscription.into(), now_ms.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Applies a subscription's state from an event created at `created`
+    /// (seconds); `false` when a later event was applied already (stale).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn subscription_update(
+        &self,
+        id: &str,
+        customer: Option<&str>,
+        subscription: &str,
+        status: &str,
+        interval: Option<&str>,
+        period_end: Option<i64>,
+        created: i64,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        self.store
+            .execute(
+                "INSERT INTO hosted_billing (id, status, last_event, updated_at) VALUES ($1, 'incomplete', 0, $2) ON CONFLICT (id) DO NOTHING",
+                &[id.into(), now_ms.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let n = self
+            .store
+            .execute(
+                "UPDATE hosted_billing SET customer = COALESCE($2, customer), subscription = $3, status = $4, interval = $5, period_end = $6, last_event = $7, updated_at = $8 WHERE id = $1 AND last_event <= $7",
+                &[id.into(), customer.into(), subscription.into(), status.into(), interval.into(), period_end.into(), created.into(), now_ms.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(n == 1)
+    }
+
+    /// Sets a paying workspace's billing status (a payment failed or went through).
+    pub async fn set_billing_status(
+        &self,
+        id: &str,
+        status: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.store
+            .execute(
+                "UPDATE hosted_billing SET status = $1, updated_at = $2 WHERE id = $3 AND status IN ('active', 'past_due', 'trialing')",
+                &[status.into(), now_ms.into(), id.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Notes a Stripe event; `false` when it came before (a replay).
+    pub async fn first_time(&self, event: &str, kind: &str, now_ms: i64) -> Result<bool, String> {
+        if event.is_empty() {
+            return Ok(false);
+        }
+        self.store
+            .execute(
+                "INSERT INTO hosted_billing_events (id, kind, outcome, received_at) VALUES ($1, $2, 'received', $3) ON CONFLICT (id) DO NOTHING",
+                &[event.into(), kind.into(), now_ms.into()],
+            )
+            .await
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Records what came of a Stripe event.
+    pub async fn outcome(&self, event: &str, outcome: &str) -> Result<(), String> {
+        self.store
+            .execute(
+                "UPDATE hosted_billing_events SET outcome = $1 WHERE id = $2",
+                &[outcome.into(), event.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// Suspends workspace `name` (it answers nothing, keeps everything) or
@@ -1079,6 +1261,16 @@ fn is_console(workspaces: &Workspaces, open: &Open, request: &Request) -> bool {
         && crate::hosted_console::console_name(workspaces).is_some()
 }
 
+fn is_billing(request: &Request) -> bool {
+    let path = request
+        .request_uri
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    path == crate::hosted_billing::OWNER_PREFIX
+        || path.starts_with(&format!("{}/", crate::hosted_billing::OWNER_PREFIX))
+}
+
 fn is_delete(request: &Request) -> bool {
     request.method.eq_ignore_ascii_case("POST")
         && request.request_uri.split(['?', '#']).next() == Some(DELETE_PATH)
@@ -1124,6 +1316,9 @@ impl Application for HostedApp {
                     request,
                 )))
             }
+            Some(open) if is_billing(request) => Ok(crate::runtime::block_on(
+                crate::hosted_billing::owner(&self.workspaces, &open.instance, request),
+            )),
             Some(open) if is_delete(request) => Ok(crate::runtime::block_on(delete_workspace(
                 &self.workspaces,
                 &open,
@@ -1158,6 +1353,11 @@ impl Application for HostedApp {
             if is_console(&workspaces, &open, request) {
                 return Ok(
                     crate::hosted_console::answer(&workspaces, &open.instance, request).await,
+                );
+            }
+            if is_billing(request) {
+                return Ok(
+                    crate::hosted_billing::owner(&workspaces, &open.instance, request).await,
                 );
             }
             if is_delete(request) {

@@ -5,6 +5,7 @@ import { call, site, type Me } from "../api.js";
 import { appText, t } from "../i18n.js";
 import type { MessageKey } from "../locales/en.js";
 import "./ortus-admin-backup.js";
+import "./ortus-admin-billing.js";
 import "./ortus-admin-console.js";
 import "./ortus-admin-overview.js";
 import "./ortus-admin-signin.js";
@@ -118,13 +119,18 @@ export class OrtusAdmin extends LitElement {
   @state() private appSections: AppSection[] = [];
   /** The operators' own workspace of hosted Ortus: the owner console. */
   @state() private console = false;
+  /** A workspace of hosted Ortus: its owners see plan and billing. */
+  @state() private hosted = false;
   private readonly elements = new Map<string, HTMLElement>();
 
   override connectedCallback(): void {
     super.connectedCallback();
     void this.loadAppSections();
     void site()
-      .then((s) => (this.console = s.console ?? false))
+      .then((s) => {
+        this.console = s.console ?? false;
+        this.hosted = s.hosted ?? false;
+      })
       .catch(() => undefined);
   }
 
@@ -152,6 +158,10 @@ export class OrtusAdmin extends LitElement {
     switch (path) {
       case "/admin/users":
         return html`<ortus-admin-users .me=${this.me}></ortus-admin-users>`;
+      case "/admin/billing":
+        return this.hosted && this.me?.role === "owner"
+          ? html`<ortus-admin-billing></ortus-admin-billing>`
+          : html`<ortus-admin-overview .me=${this.me}></ortus-admin-overview>`;
       case "/admin/workspaces":
         return this.console && this.me?.role === "owner"
           ? html`<ortus-admin-console></ortus-admin-console>`
@@ -183,6 +193,9 @@ export class OrtusAdmin extends LitElement {
           ${SECTIONS.map(
             (s) => html`<a href=${s.path} aria-current=${path === s.path ? "page" : nothing}>${t(this.localize, s.label)}</a>`,
           )}
+          ${this.hosted && this.me?.role === "owner"
+            ? html`<a href="/admin/billing" aria-current=${path === "/admin/billing" ? "page" : nothing}>${t(this.localize, "billing.title")}</a>`
+            : nothing}
           ${this.console && this.me?.role === "owner"
             ? html`<a href="/admin/workspaces" aria-current=${path === "/admin/workspaces" ? "page" : nothing}>${t(this.localize, "console.title")}</a>`
             : nothing}
