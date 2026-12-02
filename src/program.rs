@@ -255,11 +255,8 @@ pub async fn run_hosted(
         println!("ortus: worker: taking background jobs of open workspaces");
         let (workspaces, stopping) = (Arc::clone(&workspaces), Arc::clone(&stopping));
         tokio::spawn(async move {
-            let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "host".into());
-            let name = format!("worker-{host}-{}-{}", std::process::id(), now_ms());
-            let mut workers = std::collections::HashMap::new();
             while !stopping.load(Ordering::SeqCst) {
-                if !workspaces.run_due_jobs(&mut workers, &name, now_ms()).await {
+                if !workspaces.run_due_jobs(now_ms()).await {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
             }

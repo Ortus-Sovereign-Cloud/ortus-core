@@ -214,6 +214,8 @@ fn a_workspace_in_use_is_not_closed() {
     let (_, alpha) = rt.block_on(workspaces.create("alpha", 1)).unwrap();
     // Opened at t = 1: idle since then.
     workspaces.in_use(&alpha);
+    let data_dir = alpha.config.data_dir.clone();
+    drop(alpha);
     assert_eq!(
         0,
         workspaces.close_idle(1000).len(),
@@ -229,12 +231,55 @@ fn a_workspace_in_use_is_not_closed() {
         .block_on(workspaces.by_domain("Alpha.Ortus.Test."))
         .unwrap()
         .expect("a mail domain finds its workspace");
-    assert_eq!(alpha.config.data_dir, found.config.data_dir);
+    assert_eq!(data_dir, found.config.data_dir);
     assert!(rt
         .block_on(workspaces.by_domain("ortus.test"))
         .unwrap()
         .is_none());
-    drop((alpha, found));
+    drop(found);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A workspace whose instance someone still holds (a mail session, a
+/// streamed answer) is neither closed when idle nor evicted, so opening
+/// it again gives the same instance: never two on one database.
+#[test]
+fn a_held_workspace_stays_open_and_is_never_opened_twice() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    workspaces.set_max_open(1);
+    let (_, alpha) = rt.block_on(workspaces.create("alpha", 1)).unwrap();
+    assert!(
+        workspaces.close_idle(i64::MAX).is_empty(),
+        "held: not closed"
+    );
+    // beta opens past the most: alpha is held, so it is not closed (the
+    // most is exceeded rather than closing what is in use).
+    drop(rt.block_on(workspaces.create("beta", 2)).unwrap());
+    assert_eq!(2, workspaces.open_count());
+    let again = rt
+        .block_on(workspaces.instance_for_host("alpha.ortus.test", 3))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&alpha, &again), "the same instance");
+    drop((alpha, again));
+    assert_eq!(
+        2,
+        workspaces.close_idle(i64::MAX).len(),
+        "let go: both close"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 

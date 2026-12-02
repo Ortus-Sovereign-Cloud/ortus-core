@@ -77,23 +77,29 @@ const RESERVED: &[&str] = &[
     "bank",
 ];
 
+/// The directory's own schema, migrated like every other.
+const DIRECTORY_SCHEMA: crate::storage::Schema = crate::storage::Schema {
+    app: "hosted.directory",
+    migrations: &[crate::storage::Migration {
+        version: 1,
+        name: "workspaces",
+        // `wake_at`: when a closed workspace has work to do (a queued
+        // job, the hourly and daily sweeps).
+        sql: "CREATE TABLE IF NOT EXISTS hosted_workspaces (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            state TEXT NOT NULL,
+            created_at BIGINT NOT NULL,
+            wake_at BIGINT NOT NULL DEFAULT 0
+        )",
+    }],
+};
+
 impl Directory {
     pub async fn open(root: &std::path::Path) -> Result<Self, String> {
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let store = SqliteStore::open(&root.join("hosted.db")).map_err(|e| e.to_string())?;
-        store
-            .execute(
-                "CREATE TABLE IF NOT EXISTS hosted_workspaces (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL UNIQUE,
-                    state TEXT NOT NULL,
-                    created_at BIGINT NOT NULL,
-                    -- When a closed workspace has work to do (a queued
-                    -- job, the hourly and daily sweeps).
-                    wake_at BIGINT NOT NULL DEFAULT 0
-                )",
-                &[],
-            )
+        crate::storage::install(&store, &[DIRECTORY_SCHEMA], crate::program::now_ms())
             .await
             .map_err(|e| e.to_string())?;
         Ok(Self { store })
@@ -283,6 +289,21 @@ struct Open {
     instance: Arc<Instance>,
     app: WorkspaceApp,
     last_used: AtomicI64,
+    /// Its background jobs' runner, opened and closed with it.
+    worker: crate::program::AppWorker,
+    /// How many hold `instance` when nothing but this program's own
+    /// parts do: more means a connection or a response still uses it.
+    baseline: usize,
+}
+
+impl Open {
+    /// Whether anything still uses the workspace: a request in flight
+    /// (holding this entry) or anyone holding its instance (a mail
+    /// session, a streamed answer). Such a workspace is never closed, so
+    /// one never has two instances on one database.
+    fn held(self: &Arc<Self>) -> bool {
+        Arc::strong_count(self) > 1 || Arc::strong_count(&self.instance) > self.baseline
+    }
 }
 
 /// The open workspaces, and how to open the others.
@@ -295,6 +316,9 @@ pub struct Workspaces {
     /// At most this many open at once: past it, the least recently used
     /// that no request holds are closed (memory, threads, open files).
     max_open: std::sync::atomic::AtomicUsize,
+    /// Names this program's job runners (unique among programs on the
+    /// same files).
+    worker_name: String,
 }
 
 /// Open workspaces at most, unless set otherwise (about 2.3 MB and two
@@ -315,6 +339,12 @@ impl Workspaces {
             apps,
             open: Mutex::new(HashMap::new()),
             max_open: std::sync::atomic::AtomicUsize::new(MAX_OPEN),
+            worker_name: format!(
+                "hosted-{}-{}-{}",
+                std::env::var("HOSTNAME").unwrap_or_else(|_| "host".into()),
+                std::process::id(),
+                crate::program::now_ms()
+            ),
         }))
     }
 
@@ -359,10 +389,17 @@ impl Workspaces {
         std::fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
         let instance = Instance::open_with_key(config, self.apps.clone(), now_ms, None).await?;
         let app = crate::app(Arc::clone(&instance));
+        let worker = crate::program::AppWorker::new(
+            Arc::clone(&instance),
+            &format!("{}-{}", self.worker_name, ws.id),
+        );
+        let baseline = Arc::strong_count(&instance);
         let open = Arc::new(Open {
             instance,
             app,
             last_used: AtomicI64::new(now_ms),
+            worker,
+            baseline,
         });
         let (kept, evicted) = {
             let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
@@ -392,7 +429,7 @@ impl Workspaces {
         }
         let mut idle: Vec<(i64, String)> = map
             .iter()
-            .filter(|(_, open)| Arc::strong_count(open) == 1)
+            .filter(|(_, open)| !open.held())
             .map(|(id, open)| (open.last_used.load(Ordering::Relaxed), id.clone()))
             .collect();
         idle.sort();
@@ -437,8 +474,7 @@ impl Workspaces {
         let mut map = self.open.lock().unwrap_or_else(|p| p.into_inner());
         let mut closed = Vec::new();
         map.retain(|id, open| {
-            let keep =
-                open.last_used.load(Ordering::Relaxed) >= before_ms || Arc::strong_count(open) > 1;
+            let keep = open.last_used.load(Ordering::Relaxed) >= before_ms || open.held();
             if !keep {
                 closed.push((id.clone(), Arc::clone(&open.instance)));
             }
@@ -504,36 +540,19 @@ impl Workspaces {
         self.open.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
-    /// The open workspaces, by id.
-    fn open_instances(&self) -> Vec<(String, Arc<Instance>)> {
-        self.open
+    /// Runs one due job of each open workspace in turn; `false` when none
+    /// had one.
+    pub async fn run_due_jobs(&self, now_ms: i64) -> bool {
+        let open: Vec<(String, Arc<Open>)> = self
+            .open
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .map(|(id, open)| (id.clone(), Arc::clone(&open.instance)))
-            .collect()
-    }
-
-    /// Runs one due job of each open workspace in turn; `false` when none
-    /// had one. `workers` keeps each workspace's worker between calls and
-    /// forgets those of workspaces that closed.
-    pub async fn run_due_jobs(
-        &self,
-        workers: &mut HashMap<String, Arc<crate::program::AppWorker>>,
-        name: &str,
-        now_ms: i64,
-    ) -> bool {
-        let open = self.open_instances();
-        workers.retain(|id, _| open.iter().any(|(o, _)| o == id));
+            .map(|(id, open)| (id.clone(), Arc::clone(open)))
+            .collect();
         let mut ran = false;
-        for (id, instance) in open {
-            let worker = workers.entry(id.clone()).or_insert_with(|| {
-                Arc::new(crate::program::AppWorker::new(
-                    instance,
-                    &format!("{name}-{id}"),
-                ))
-            });
-            match worker.tick(now_ms).await {
+        for (id, open) in open {
+            match open.worker.tick(now_ms).await {
                 Ok(true) => ran = true,
                 Ok(false) => {}
                 Err(e) => eprintln!("ortus: hosted: {id}: worker: {e}"),
