@@ -404,3 +404,68 @@ fn an_owner_deletes_a_workspace_and_its_name_stays_reserved() {
     assert_ne!(ws.id, again.id, "a new workspace, not the old one");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A workspace starts on the free plan's limits; a plan set for it, or an
+/// unlimited flag (on it, or on its owner's own address), reaches it at
+/// once when it is open.
+#[test]
+fn a_workspace_has_its_plans_limits() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (ws, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    let limits = alpha.limits();
+    assert_eq!("free", limits.plan);
+    assert_eq!(Some(5), limits.seats);
+    assert_eq!(Some(4), limits.call_people);
+
+    let directory = workspaces.directory();
+    assert!(rt
+        .block_on(directory.set_plan("alpha", "gold", 3, 0))
+        .is_err());
+    rt.block_on(directory.set_plan("alpha", "team", 12, 50))
+        .unwrap();
+    rt.block_on(workspaces.refresh_limits(&ws.id, 0)).unwrap();
+    let limits = alpha.limits();
+    assert_eq!(("team", Some(12)), (limits.plan.as_str(), limits.seats));
+    assert!(limits.own_domains);
+
+    // Unlimited by its owner's own address, then by the workspace.
+    rt.block_on(directory.set_contact(&ws.id, "olena@outside.example"))
+        .unwrap();
+    rt.block_on(directory.set_unlimited_person("Olena@Outside.Example", true, "operator", 1))
+        .unwrap();
+    assert_eq!(
+        vec![ws.id.clone()],
+        rt.block_on(directory.owned_by("olena@outside.example"))
+            .unwrap()
+    );
+    rt.block_on(workspaces.refresh_limits(&ws.id, 0)).unwrap();
+    assert!(alpha.limits().is_unlimited());
+    rt.block_on(directory.set_unlimited_person("olena@outside.example", false, "operator", 2))
+        .unwrap();
+    rt.block_on(workspaces.refresh_limits(&ws.id, 0)).unwrap();
+    assert_eq!("team", alpha.limits().plan);
+    rt.block_on(directory.set_unlimited("alpha", true, "operator", 3))
+        .unwrap();
+    rt.block_on(workspaces.refresh_limits(&ws.id, 0)).unwrap();
+    assert_eq!("unlimited", alpha.limits().plan);
+
+    // An installation of its own has none.
+    assert!(ortus_core::instance::testing::instance(Vec::new())
+        .limits()
+        .is_unlimited());
+    drop(alpha);
+    std::fs::remove_dir_all(&root).ok();
+}

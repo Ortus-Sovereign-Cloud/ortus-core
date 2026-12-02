@@ -29,6 +29,7 @@ pub mod notify;
 pub mod oidc;
 pub mod outbound;
 pub mod people;
+pub mod plans;
 pub mod points;
 pub mod policy;
 pub mod program;

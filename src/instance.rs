@@ -18,6 +18,9 @@ pub struct Instance {
     pub services: Services,
     /// Seals and opens the secrets the database keeps.
     pub keys: Arc<crate::secrets::Keyring>,
+    /// What it may use: none for an installation of its own; its plan's
+    /// for a hosted workspace (set by the hosted layer).
+    limits: std::sync::RwLock<crate::plans::Limits>,
 }
 
 /// Every schema of the core and of `apps`, in the order they install.
@@ -78,11 +81,25 @@ impl Instance {
             switches,
             services: Services::new(),
             keys: Arc::new(keys),
+            limits: std::sync::RwLock::new(crate::plans::Limits::none()),
         });
         for app in &instance.apps {
             app.provide(&instance, &instance.services);
         }
         instance
+    }
+
+    /// What this installation may use now.
+    pub fn limits(&self) -> crate::plans::Limits {
+        self.limits
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Sets what it may use (the hosted layer, from the workspace's plan).
+    pub fn set_limits(&self, limits: crate::plans::Limits) {
+        *self.limits.write().unwrap_or_else(|p| p.into_inner()) = limits;
     }
 
     /// The app with this id, if installed.

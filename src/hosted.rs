@@ -95,6 +95,20 @@ const DIRECTORY_SCHEMA: crate::storage::Schema = crate::storage::Schema {
         )",
         },
         crate::hosted_front::SIGNUP,
+        crate::storage::Migration {
+            version: 3,
+            name: "plans: the plan, seats, storage bought, unlimited workspaces and people",
+            sql: "ALTER TABLE hosted_workspaces ADD COLUMN plan TEXT NOT NULL DEFAULT 'free';
+            ALTER TABLE hosted_workspaces ADD COLUMN seats BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE hosted_workspaces ADD COLUMN storage_addon_gb BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE hosted_workspaces ADD COLUMN unlimited_by TEXT;
+            ALTER TABLE hosted_workspaces ADD COLUMN unlimited_at BIGINT;
+            CREATE TABLE hosted_unlimited_people (
+                email TEXT PRIMARY KEY,
+                set_by TEXT NOT NULL,
+                set_at BIGINT NOT NULL
+            )",
+        },
     ],
 };
 
@@ -205,6 +219,125 @@ impl Directory {
             .await
             .map(|n| n == 1)
             .map_err(|e| e.to_string())
+    }
+
+    /// Workspace `id`'s plan, as its row says: unlimited when the owner
+    /// console made it so, or made its owner's own address so.
+    pub async fn plan(&self, id: &str) -> Result<crate::plans::Plan, String> {
+        let rows = self
+            .store
+            .query(
+                "SELECT w.plan, w.seats, w.storage_addon_gb, w.unlimited_by IS NOT NULL OR EXISTS (SELECT 1 FROM hosted_unlimited_people p WHERE p.email = w.contact), w.created_at FROM hosted_workspaces w WHERE w.id = $1",
+                &[id.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let row = rows.first().ok_or("no such workspace")?;
+        Ok(crate::plans::Plan {
+            name: row.text(0).unwrap_or("free").to_string(),
+            seats: row.int(1).unwrap_or(0),
+            storage_addon_gb: row.int(2).unwrap_or(0),
+            unlimited: row.int(3).unwrap_or(0) != 0,
+            created_at: row.int(4).unwrap_or(0),
+        })
+    }
+
+    /// Puts workspace `name` on `plan` (`free` or `team`) with `seats` and
+    /// `storage_addon_gb` (Team). Answers its id.
+    pub async fn set_plan(
+        &self,
+        name: &str,
+        plan: &str,
+        seats: i64,
+        storage_addon_gb: i64,
+    ) -> Result<String, String> {
+        if !matches!(plan, "free" | "team") {
+            return Err(format!("'{plan}' is not a plan: free or team"));
+        }
+        let ws = self
+            .by_name(name)
+            .await?
+            .filter(|w| w.state == "active")
+            .ok_or_else(|| format!("{name} is not an active workspace"))?;
+        self.store
+            .execute(
+                "UPDATE hosted_workspaces SET plan = $1, seats = $2, storage_addon_gb = $3 WHERE id = $4",
+                &[plan.into(), seats.max(0).into(), storage_addon_gb.max(0).into(), ws.id.as_str().into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(ws.id)
+    }
+
+    /// Makes workspace `name` unlimited (no plan limits, no charge), or
+    /// not; `by` says who, for the record. Answers its id.
+    pub async fn set_unlimited(
+        &self,
+        name: &str,
+        on: bool,
+        by: &str,
+        now_ms: i64,
+    ) -> Result<String, String> {
+        let ws = self
+            .by_name(name)
+            .await?
+            .ok_or_else(|| format!("{name} is not a workspace"))?;
+        let (by, at): (crate::storage::Value, crate::storage::Value) = if on {
+            (by.into(), now_ms.into())
+        } else {
+            (crate::storage::Value::Null, crate::storage::Value::Null)
+        };
+        self.store
+            .execute(
+                "UPDATE hosted_workspaces SET unlimited_by = $1, unlimited_at = $2 WHERE id = $3",
+                &[by, at, ws.id.as_str().into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(ws.id)
+    }
+
+    /// Makes a person unlimited by their own address (every workspace they
+    /// own is), or not.
+    pub async fn set_unlimited_person(
+        &self,
+        email: &str,
+        on: bool,
+        by: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let email = email.trim().to_ascii_lowercase();
+        let result = if on {
+            self.store
+                .execute(
+                    "INSERT INTO hosted_unlimited_people (email, set_by, set_at) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING",
+                    &[email.as_str().into(), by.into(), now_ms.into()],
+                )
+                .await
+        } else {
+            self.store
+                .execute(
+                    "DELETE FROM hosted_unlimited_people WHERE email = $1",
+                    &[email.as_str().into()],
+                )
+                .await
+        };
+        result.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// The ids of active workspaces whose owner's own address is `email`.
+    pub async fn owned_by(&self, email: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .store
+            .query(
+                "SELECT id FROM hosted_workspaces WHERE contact = $1 AND state = 'active'",
+                &[email.trim().to_ascii_lowercase().into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter_map(|r| r.text(0).map(str::to_string))
+            .collect())
     }
 
     /// Records the owner's own address (outside the workspace) of `id`.
@@ -447,6 +580,10 @@ impl Workspaces {
         let config = workspace_config(&self.base, &self.settings, ws);
         std::fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
         let instance = Instance::open_with_key(config, self.apps.clone(), now_ms, None).await?;
+        instance.set_limits(crate::plans::limits(
+            &self.directory.plan(&ws.id).await?,
+            now_ms,
+        ));
         let app = crate::app(Arc::clone(&instance));
         let worker = crate::program::AppWorker::new(
             Arc::clone(&instance),
@@ -502,6 +639,23 @@ impl Workspaces {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Applies workspace `id`'s plan to it now, if it is open (a closed one
+    /// takes it when it opens).
+    pub async fn refresh_limits(&self, id: &str, now_ms: i64) -> Result<(), String> {
+        let open = self
+            .open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned();
+        if let Some(open) = open {
+            let plan = self.directory.plan(id).await?;
+            open.instance
+                .set_limits(crate::plans::limits(&plan, now_ms));
+        }
+        Ok(())
     }
 
     /// Sets how many workspaces may be open at once.

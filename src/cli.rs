@@ -51,6 +51,10 @@ const HELP: &str =
                       add a hosted workspace and print the link to create its first owner
   hosted-release <name>
                       free the name of a deleted hosted workspace
+  hosted-plan <name> free|team [--seats N] [--storage-gb N]
+                      put a hosted workspace on a plan
+  hosted-unlimited <name|email> on|off
+                      no limits and no charge for a workspace, or every workspace a person owns
 
 Settings come from ORTUS_CONFIG (or ./ortus.toml) and ORTUS_* variables.";
 
@@ -92,6 +96,47 @@ pub async fn run(name: &str, version: &str, apps: Vec<Arc<dyn App>>, args: &[Str
             } else {
                 Err(format!("{name} is not a deleted workspace's name"))
             }
+        })
+        .await,
+        ["hosted-plan", name, plan, rest @ ..] => {
+            let number = |flag: &str| -> Result<i64, String> {
+                match rest.iter().position(|a| *a == flag) {
+                    None => Ok(0),
+                    Some(i) => rest
+                        .get(i + 1)
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .filter(|n| *n >= 0)
+                        .ok_or_else(|| format!("{flag} needs a whole number")),
+                }
+            };
+            let (seats, storage) = match (number("--seats"), number("--storage-gb")) {
+                (Ok(s), Ok(g)) => (s, g),
+                (Err(e), _) | (_, Err(e)) => {
+                    eprintln!("ortus: {e}");
+                    return USAGE;
+                }
+            };
+            with_config(|config| async move {
+                let settings = crate::program::hosted_settings(&config)?;
+                let directory = crate::hosted::Directory::open(&settings.root).await?;
+                directory.set_plan(name, plan, seats, storage).await?;
+                println!("ortus: {name} is on {plan} (seats {seats}, storage bought {storage} GB); an open workspace takes it when it next opens");
+                Ok(())
+            })
+            .await
+        }
+        ["hosted-unlimited", who, on @ ("on" | "off")] => with_config(|config| async move {
+            let settings = crate::program::hosted_settings(&config)?;
+            let directory = crate::hosted::Directory::open(&settings.root).await?;
+            let now = crate::program::now_ms();
+            let on = *on == "on";
+            if who.contains('@') {
+                directory.set_unlimited_person(who, on, "operator", now).await?;
+            } else {
+                directory.set_unlimited(who, on, "operator", now).await?;
+            }
+            println!("ortus: {who} is {}", if on { "unlimited" } else { "on its plan's limits" });
+            Ok(())
         })
         .await,
         ["backup", dir] => with_config(|config| async move {
