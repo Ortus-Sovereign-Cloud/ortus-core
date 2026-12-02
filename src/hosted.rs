@@ -75,6 +75,18 @@ const RESERVED: &[&str] = &[
     "ministry",
     "police",
     "bank",
+    // Names the operators' own site uses beside the workspaces (the demo,
+    // the invitation link, TURN, mail policy, mail client set-up).
+    "sample",
+    "join",
+    "turn",
+    "mta-sts",
+    "autoconfig",
+    "autodiscover",
+    "docs",
+    "blog",
+    "static",
+    "cdn",
 ];
 
 /// The directory's own schema, migrated like every other.
@@ -758,14 +770,69 @@ fn workspace_vars(base: &Config, id: &str) -> std::collections::BTreeMap<String,
     vars
 }
 
-/// The host name a request names, lower case, without a port.
-fn host_of(request: &Request) -> Option<String> {
-    let host = request
-        .get_header("Host".to_string())?
-        .value
-        .trim()
-        .to_ascii_lowercase();
-    Some(host)
+/// Where the TLS front (rws, on-demand certificates) asks whether a name
+/// may have a certificate: `GET /api/v1/hosted/tls?domain=<name>`, 200 for
+/// the front and active workspaces, 404 otherwise. Only a trusted proxy
+/// asks; to anyone else it is not there.
+const TLS_QUESTION: &str = "/api/v1/hosted/tls";
+
+async fn tls_question(
+    workspaces: &Workspaces,
+    request: &Request,
+    connection: &ConnectionInfo,
+) -> Option<Response> {
+    let (path, query) = request
+        .request_uri
+        .split_once('?')
+        .unwrap_or((request.request_uri.as_str(), ""));
+    if path != TLS_QUESTION {
+        return None;
+    }
+    let peer = connection.client.ip.trim_start_matches("::ffff:");
+    if !workspaces.base().trusted_proxies.iter().any(|t| t == peer) {
+        return Some(not_found(request));
+    }
+    let domain = query
+        .split('&')
+        .find_map(|p| p.strip_prefix("domain="))
+        .unwrap_or_default();
+    Some(if workspaces.tls_allowed(domain).await {
+        crate::api::ok(&serde_json::json!({ "domain": domain }))
+    } else {
+        not_found(request)
+    })
+}
+
+/// The host name a request names, lower case: its `Host`, or from a
+/// trusted reverse proxy (`trusted_proxies`, the one that terminates TLS
+/// for every workspace) the `X-Forwarded-Host` it passes on, since it
+/// sends its backend's address as `Host`. From anyone else that header
+/// is ignored: no one picks another workspace by sending it.
+fn host_of(request: &Request, connection: &ConnectionInfo, trusted: &[String]) -> Option<String> {
+    let peer = connection.client.ip.trim_start_matches("::ffff:");
+    let forwarded = trusted
+        .iter()
+        .any(|t| t == peer)
+        .then(|| request.get_header("X-Forwarded-Host".to_string()))
+        .flatten()
+        .map(|h| {
+            h.value
+                .split(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        })
+        .filter(|h| !h.is_empty());
+    let host = match forwarded {
+        Some(host) => host,
+        None => request
+            .get_header("Host".to_string())?
+            .value
+            .trim()
+            .to_string(),
+    };
+    Some(host.to_ascii_lowercase())
 }
 
 type WorkspaceApp = rust_web_server::middleware::WithMiddleware<
@@ -863,6 +930,19 @@ impl Workspaces {
     /// Whether `host` is the front (`app.<domain>`): sign-up, not a workspace.
     fn is_front(&self, host: &str) -> bool {
         host == format!("app.{}", self.settings.domain)
+    }
+
+    /// Whether a certificate may be ordered for `domain` (the TLS front's
+    /// on-demand question): the front, or an active workspace's address.
+    pub async fn tls_allowed(&self, domain: &str) -> bool {
+        let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if self.is_front(&domain) {
+            return true;
+        }
+        let Some(name) = self.name_of(&domain) else {
+            return false;
+        };
+        matches!(self.directory.by_name(&name).await, Ok(Some(ws)) if ws.state == "active")
     }
 
     /// The workspace a host name serves, if it is `<name>.<domain>`.
@@ -1343,6 +1423,7 @@ async fn delete_workspace(
     workspaces: &Workspaces,
     open: &Arc<Open>,
     request: &Request,
+    host: &str,
 ) -> Response {
     let instance = &open.instance;
     let session = match crate::auth::check(request, instance, crate::auth::Access::Owner).await {
@@ -1356,7 +1437,7 @@ async fn delete_workspace(
     if let Err(e) = crate::auth::step_up::require(instance.store.as_ref(), &session).await {
         return e.response(request);
     }
-    let Some(name) = host_of(request).and_then(|h| workspaces.name_of(&h)) else {
+    let Some(name) = workspaces.name_of(host) else {
         return not_found(request);
     };
     let input: Confirm = match crate::api::body(request) {
@@ -1418,7 +1499,13 @@ impl Application for HostedApp {
     fn execute(&self, request: &Request, connection: &ConnectionInfo) -> Result<Response, String> {
         // Opening a workspace waits on its database: only the async path
         // does it. A request that arrives here finds an open one or none.
-        let Some(host) = host_of(request) else {
+        if let Some(answer) =
+            crate::runtime::block_on(tls_question(&self.workspaces, request, connection))
+        {
+            return Ok(answer);
+        }
+        let Some(host) = host_of(request, connection, &self.workspaces.base().trusted_proxies)
+        else {
             return Ok(not_found(request));
         };
         if self.workspaces.is_front(&host) {
@@ -1461,6 +1548,7 @@ impl Application for HostedApp {
                 &self.workspaces,
                 &open,
                 request,
+                &host,
             ))),
             Some(open) => open.app.execute(request, connection),
             None => Ok(not_found(request)),
@@ -1474,7 +1562,11 @@ impl Application for HostedApp {
     ) -> Option<AsyncResponse<'a>> {
         let workspaces = Arc::clone(&self.workspaces);
         Some(Box::pin(async move {
-            let Some(host) = host_of(request) else {
+            if let Some(answer) = tls_question(&workspaces, request, connection).await {
+                return Ok(answer);
+            }
+            let Some(host) = host_of(request, connection, &workspaces.base().trusted_proxies)
+            else {
                 return Ok(not_found(request));
             };
             if workspaces.is_front(&host) {
@@ -1499,7 +1591,7 @@ impl Application for HostedApp {
                 );
             }
             if is_delete(request) {
-                return Ok(delete_workspace(&workspaces, &open, request).await);
+                return Ok(delete_workspace(&workspaces, &open, request, &host).await);
             }
             let answer = match open.app.execute_async(request, connection) {
                 Some(future) => future.await,
