@@ -44,6 +44,8 @@ export default defineConfig({
         ORTUS_HOSTED_SCHEME: "http",
         ORTUS_HOSTED_SIGNUP: "open",
         ORTUS_HOSTED_POW_BITS: "10",
+        // The operators' own workspace: the owner console (a test signs it up).
+        ORTUS_HOSTED_CONSOLE: "ops",
         ...signup,
       },
       port: hostedPort,

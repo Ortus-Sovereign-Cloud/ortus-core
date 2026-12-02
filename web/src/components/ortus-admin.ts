@@ -1,10 +1,11 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { LocalizeController } from "@lit-material/core/localize.js";
-import { call, type Me } from "../api.js";
+import { call, site, type Me } from "../api.js";
 import { appText, t } from "../i18n.js";
 import type { MessageKey } from "../locales/en.js";
 import "./ortus-admin-backup.js";
+import "./ortus-admin-console.js";
 import "./ortus-admin-overview.js";
 import "./ortus-admin-signin.js";
 import "./ortus-admin-sovereignty.js";
@@ -115,11 +116,16 @@ export class OrtusAdmin extends LitElement {
   @property({ attribute: false }) me: Me | undefined;
   /** Sections the installed apps add, once their clients have loaded. */
   @state() private appSections: AppSection[] = [];
+  /** The operators' own workspace of hosted Ortus: the owner console. */
+  @state() private console = false;
   private readonly elements = new Map<string, HTMLElement>();
 
   override connectedCallback(): void {
     super.connectedCallback();
     void this.loadAppSections();
+    void site()
+      .then((s) => (this.console = s.console ?? false))
+      .catch(() => undefined);
   }
 
   private async loadAppSections(): Promise<void> {
@@ -146,6 +152,10 @@ export class OrtusAdmin extends LitElement {
     switch (path) {
       case "/admin/users":
         return html`<ortus-admin-users .me=${this.me}></ortus-admin-users>`;
+      case "/admin/workspaces":
+        return this.console && this.me?.role === "owner"
+          ? html`<ortus-admin-console></ortus-admin-console>`
+          : html`<ortus-admin-overview .me=${this.me}></ortus-admin-overview>`;
       case "/admin/sign-in":
         return html`<ortus-admin-signin .me=${this.me}></ortus-admin-signin>`;
       case "/admin/backup":
@@ -173,6 +183,9 @@ export class OrtusAdmin extends LitElement {
           ${SECTIONS.map(
             (s) => html`<a href=${s.path} aria-current=${path === s.path ? "page" : nothing}>${t(this.localize, s.label)}</a>`,
           )}
+          ${this.console && this.me?.role === "owner"
+            ? html`<a href="/admin/workspaces" aria-current=${path === "/admin/workspaces" ? "page" : nothing}>${t(this.localize, "console.title")}</a>`
+            : nothing}
           ${this.appSections.map(
             (s) => html`<a href=${s.path} aria-current=${path === s.path || path.startsWith(`${s.path}/`) ? "page" : nothing}>${appText(this.localize, s.app, s.label)}</a>`,
           )}

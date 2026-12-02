@@ -103,3 +103,43 @@ test("someone signs up for a workspace and lands in it as its owner", async ({
     page.getByRole("heading", { name: en["leave.workspaceTitle"] }),
   ).toBeVisible();
 });
+
+test("the operators' own workspace has the owner console", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.ORTUS_TEST_SMTP,
+    "needs a test mail server (ORTUS_TEST_SMTP, ORTUS_TEST_MAILPIT)",
+  );
+  // axe below: this context lifts the page's script policy.
+  const page = await (
+    await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+      bypassCSP: true,
+    })
+  ).newPage();
+  const email = `bohdan-${Math.random().toString(36).slice(2, 8)}@outside.example`;
+  await page.goto(FRONT);
+  await page.getByLabel(en["signUp.name"]).fill("Bohdan");
+  await page.getByLabel(en["hosted.email"]).fill(email);
+  await page.getByLabel(en["hosted.workspace"]).fill("ops");
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: en["signUp.submit"] }).click();
+  await expect(page.getByLabel(en["signUp.code"])).toBeVisible({
+    timeout: 30_000,
+  });
+  await page.getByLabel(en["signUp.code"]).fill(await code(email));
+  await page.getByRole("button", { name: en["hosted.create"] }).click();
+  await page.getByRole("button", { name: en["webTicket.continue"] }).click();
+  await expect(
+    page.getByRole("navigation", { name: en["shell.apps"] }),
+  ).toBeVisible();
+
+  await page.goto(`http://ops.localhost:${hostedPort}/admin/workspaces`);
+  await expect(
+    page.getByRole("heading", { name: en["console.title"] }),
+  ).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: /^ops/ })).toBeVisible();
+  expect(await axe(page)).toEqual([]);
+  await page.context().close();
+});

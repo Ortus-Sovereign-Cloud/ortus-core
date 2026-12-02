@@ -348,6 +348,8 @@ async fn site(_: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> 
         "quota_mb": config.signup.open.then_some(config.signup.quota_mb),
         // A workspace of hosted Ortus: its owner can delete it.
         "hosted": matches!(config.vars, crate::config::Vars::Own(_)),
+        // The operators' own workspace: its owners have the owner console.
+        "console": config.var("ORTUS_HOSTED_CONSOLE_HERE").is_some(),
     })))
 }
 

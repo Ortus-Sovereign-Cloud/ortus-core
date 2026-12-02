@@ -109,6 +109,16 @@ const DIRECTORY_SCHEMA: crate::storage::Schema = crate::storage::Schema {
                 set_at BIGINT NOT NULL
             )",
         },
+        crate::storage::Migration {
+            version: 4,
+            name: "usage: people and storage of each workspace, measured as it closes",
+            sql: "CREATE TABLE hosted_usage (
+                id TEXT PRIMARY KEY,
+                people BIGINT NOT NULL,
+                stored_bytes BIGINT NOT NULL,
+                measured_at BIGINT NOT NULL
+            )",
+        },
     ],
 };
 
@@ -340,6 +350,119 @@ impl Directory {
             .collect())
     }
 
+    /// Suspends workspace `name` (it answers nothing, keeps everything) or
+    /// makes it active again.
+    pub async fn set_suspended(&self, name: &str, on: bool) -> Result<(), String> {
+        let (from, to) = if on {
+            ("active", "suspended")
+        } else {
+            ("suspended", "active")
+        };
+        let n = self
+            .store
+            .execute(
+                "UPDATE hosted_workspaces SET state = $1 WHERE name = $2 AND state = $3",
+                &[to.into(), name.into(), from.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        if n == 1 {
+            Ok(())
+        } else {
+            Err(format!("{name} is not an {from} workspace"))
+        }
+    }
+
+    /// Records what workspace `id` uses now.
+    pub async fn record_usage(
+        &self,
+        id: &str,
+        people: i64,
+        stored_bytes: i64,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.store
+            .execute(
+                "INSERT INTO hosted_usage (id, people, stored_bytes, measured_at) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO UPDATE SET people = $2, stored_bytes = $3, measured_at = $4",
+                &[id.into(), people.into(), stored_bytes.into(), now_ms.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Workspaces whose name or owner's address contains `query`, newest
+    /// first, with their plan and last measured usage.
+    pub async fn list(&self, query: &str, limit: i64) -> Result<Vec<serde_json::Value>, String> {
+        let like = format!("%{}%", query.replace(['%', '_'], ""));
+        let rows = self
+            .store
+            .query(
+                "SELECT w.id, w.name, w.state, w.plan, w.seats, w.storage_addon_gb, w.unlimited_by, w.contact, w.created_at, u.people, u.stored_bytes, u.measured_at, EXISTS (SELECT 1 FROM hosted_unlimited_people p WHERE p.email = w.contact) FROM hosted_workspaces w LEFT JOIN hosted_usage u ON u.id = w.id WHERE w.name LIKE $1 OR COALESCE(w.contact, '') LIKE $1 ORDER BY w.created_at DESC LIMIT $2",
+                &[like.as_str().into(), limit.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.text(0),
+                    "name": r.text(1),
+                    "state": r.text(2),
+                    "plan": r.text(3),
+                    "seats": r.int(4),
+                    "storage_addon_gb": r.int(5),
+                    "unlimited": r.text(6).is_some() || r.int(12).unwrap_or(0) != 0,
+                    "unlimited_by": r.text(6),
+                    "contact": r.text(7),
+                    "created_at": r.int(8),
+                    "people": r.int(9),
+                    "stored_bytes": r.int(10),
+                    "measured_at": r.int(11),
+                })
+            })
+            .collect())
+    }
+
+    /// Counts by plan and state, sign-ups today, and the unlimited people.
+    pub async fn summary(&self, now_ms: i64) -> Result<serde_json::Value, String> {
+        let day = 24 * 60 * 60 * 1000;
+        let today = now_ms - now_ms.rem_euclid(day);
+        let counts = self
+            .store
+            .query(
+                "SELECT plan, state, COUNT(*) FROM hosted_workspaces GROUP BY plan, state",
+                &[],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let made_today = self
+            .store
+            .query(
+                "SELECT COUNT(*) FROM hosted_workspaces WHERE created_at >= $1",
+                &[today.into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .first()
+            .and_then(|r| r.int(0))
+            .unwrap_or(0);
+        let people = self
+            .store
+            .query(
+                "SELECT email, set_by, set_at FROM hosted_unlimited_people ORDER BY email",
+                &[],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "workspaces": counts.iter().map(|r| serde_json::json!({"plan": r.text(0), "state": r.text(1), "count": r.int(2)})).collect::<Vec<_>>(),
+            "made_today": made_today,
+            "unlimited_people": people.iter().map(|r| serde_json::json!({"email": r.text(0), "set_by": r.text(1), "set_at": r.int(2)})).collect::<Vec<_>>(),
+        }))
+    }
+
     /// Records the owner's own address (outside the workspace) of `id`.
     pub async fn set_contact(&self, id: &str, email: &str) -> Result<(), String> {
         self.store
@@ -399,7 +522,15 @@ pub fn workspace_config(base: &Config, settings: &Settings, ws: &Workspace) -> C
     // and its first person is made by the hosted signup.
     config.signup.open = false;
     config.setup_token = None;
-    config.vars = Vars::Own(workspace_vars(base, &ws.id));
+    let mut vars = workspace_vars(base, &ws.id);
+    // The operators' own workspace: its owners have the owner console.
+    if base
+        .var("ORTUS_HOSTED_CONSOLE")
+        .is_some_and(|c| c.trim().eq_ignore_ascii_case(&ws.name))
+    {
+        vars.insert("ORTUS_HOSTED_CONSOLE_HERE".into(), "1".into());
+    }
+    config.vars = Vars::Own(vars);
     config
 }
 
@@ -658,6 +789,15 @@ impl Workspaces {
         Ok(())
     }
 
+    /// Closes the open workspace named `name` at once (suspended).
+    pub fn close_by_name(&self, name: &str) {
+        let suffix = format!("//{name}.{}", self.settings.domain);
+        self.open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, open| !open.instance.config.public_url.ends_with(&suffix));
+    }
+
     /// Sets how many workspaces may be open at once.
     pub fn set_max_open(&self, n: usize) {
         self.max_open.store(n.max(1), Ordering::Relaxed);
@@ -730,6 +870,18 @@ impl Workspaces {
     pub async fn plan_wakes(&self, closed: Vec<(String, Arc<Instance>)>, now_ms: i64) -> usize {
         let n = closed.len();
         for (id, instance) in closed {
+            // What it uses, for the owner console.
+            let people = crate::plans::seats_used(instance.store.as_ref())
+                .await
+                .unwrap_or(0);
+            let stored = crate::plans::stored_bytes(&instance).await;
+            if let Err(e) = self
+                .directory
+                .record_usage(&id, people, stored, now_ms)
+                .await
+            {
+                eprintln!("ortus: hosted: {id}: usage: {e}");
+            }
             let next = instance
                 .store
                 .query(
@@ -914,6 +1066,19 @@ async fn delete_workspace(
     crate::api::ok(&serde_json::json!({ "deleted": name }))
 }
 
+/// Whether `request` is a console call to the operators' workspace.
+fn is_console(workspaces: &Workspaces, open: &Open, request: &Request) -> bool {
+    request
+        .request_uri
+        .starts_with(crate::hosted_console::PREFIX)
+        && open
+            .instance
+            .config
+            .var("ORTUS_HOSTED_CONSOLE_HERE")
+            .is_some()
+        && crate::hosted_console::console_name(workspaces).is_some()
+}
+
 fn is_delete(request: &Request) -> bool {
     request.method.eq_ignore_ascii_case("POST")
         && request.request_uri.split(['?', '#']).next() == Some(DELETE_PATH)
@@ -952,6 +1117,13 @@ impl Application for HostedApp {
                 .cloned()
         };
         match open {
+            Some(open) if is_console(&self.workspaces, &open, request) => {
+                Ok(crate::runtime::block_on(crate::hosted_console::answer(
+                    &self.workspaces,
+                    &open.instance,
+                    request,
+                )))
+            }
             Some(open) if is_delete(request) => Ok(crate::runtime::block_on(delete_workspace(
                 &self.workspaces,
                 &open,
@@ -983,6 +1155,11 @@ impl Application for HostedApp {
                     return Ok(crate::api::ApiError::internal().response(request));
                 }
             };
+            if is_console(&workspaces, &open, request) {
+                return Ok(
+                    crate::hosted_console::answer(&workspaces, &open.instance, request).await,
+                );
+            }
             if is_delete(request) {
                 return Ok(delete_workspace(&workspaces, &open, request).await);
             }

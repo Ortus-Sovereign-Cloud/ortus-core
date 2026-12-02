@@ -147,6 +147,8 @@ export interface Site {
   quota_mb: number | null;
   /** A workspace of hosted Ortus (its owner can delete it). */
   hosted?: boolean;
+  /** The operators' own workspace of hosted Ortus (the owner console). */
+  console?: boolean;
 }
 
 export async function site(): Promise<Site> {
