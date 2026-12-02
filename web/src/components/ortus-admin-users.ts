@@ -388,7 +388,9 @@ export class OrtusAdminUsers extends LitElement {
       const code = error instanceof ApiError ? error.code : "";
       this.message = {
         key:
-          code === "last_owner"
+          code === "seats_full"
+            ? "people.seatsFull"
+            : code === "last_owner"
             ? "people.lastOwner"
             : code === "on_hold"
               ? "people.onHold"
@@ -517,8 +519,10 @@ export class OrtusAdminUsers extends LitElement {
   private async syncDirectory(): Promise<void> {
     this.message = undefined;
     try {
-      const result = await call<{ created: number; updated: number; groups: number }>("POST", "/admin/directory/sync");
-      this.message = { key: "people.directorySynced", error: false, args: { created: result.created, updated: result.updated, groups: result.groups } };
+      const result = await call<{ created: number; updated: number; groups: number; seats_full?: boolean }>("POST", "/admin/directory/sync");
+      this.message = result.seats_full
+        ? { key: "people.directorySeatsFull", error: true, args: { created: result.created } }
+        : { key: "people.directorySynced", error: false, args: { created: result.created, updated: result.updated, groups: result.groups } };
       await this.load();
     } catch {
       this.message = { key: "people.directoryFailed", error: true };

@@ -264,6 +264,8 @@ async fn sync(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiE
     let _ = ldap.unbind().await;
 
     let store = ortus.store.as_ref();
+    let limits = ortus.limits();
+    let mut seats_full = false;
     let (mut created, mut updated, mut skipped) = (0, 0, 0);
     let mut by_dn: HashMap<String, String> = HashMap::new();
     for entry in &people {
@@ -283,6 +285,12 @@ async fn sync(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiE
                     updated += 1;
                 }
                 user
+            }
+            None if crate::plans::seats_full(store, &limits).await?.is_some() => {
+                // Every seat taken: the rest wait until there is room.
+                seats_full = true;
+                skipped += 1;
+                continue;
             }
             None => {
                 created += 1;
@@ -332,7 +340,7 @@ async fn sync(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiE
         }
         group_names.push(name);
     }
-    let result = json!({ "created": created, "updated": updated, "skipped": skipped, "groups": group_names.len() });
+    let result = json!({ "created": created, "updated": updated, "skipped": skipped, "groups": group_names.len(), "seats_full": seats_full });
     store
         .execute(
             "UPDATE core_directory SET last_sync_at = $1, last_result = $2 WHERE id = 1",

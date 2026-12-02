@@ -22,6 +22,7 @@ const ERRORS: Record<string, MessageKey> = {
 const EXTERNAL: Record<string, MessageKey> = {
   unreachable: "signIn.externalUnreachable",
   no_account: "signIn.externalNoAccount",
+  seats_full: "signIn.externalSeatsFull",
   refused: "signIn.externalRefused",
   expired: "signIn.expired",
   cancelled: "signIn.externalCancelled",

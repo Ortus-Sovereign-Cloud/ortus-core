@@ -28,6 +28,44 @@ pub struct Limits {
 }
 
 const GB: i64 = 1024 * 1024 * 1024;
+
+/// People who hold a seat: active or invited.
+pub async fn seats_used(
+    store: &dyn crate::storage::AsyncStore,
+) -> crate::storage::StoreResult<i64> {
+    Ok(store
+        .query(
+            "SELECT COUNT(*) FROM core_users WHERE state IN ('active', 'invited')",
+            &[],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.int(0))
+        .unwrap_or(0))
+}
+
+/// `Some(seats)` when every seat of `limits` is taken: no one more may be
+/// invited or come in.
+pub async fn seats_full(
+    store: &dyn crate::storage::AsyncStore,
+    limits: &Limits,
+) -> crate::storage::StoreResult<Option<i64>> {
+    let Some(max) = limits.seats else {
+        return Ok(None);
+    };
+    Ok((seats_used(store).await? >= max).then_some(max))
+}
+
+/// The answer when every seat is taken.
+pub fn seats_full_error(max: i64) -> crate::api::ApiError {
+    crate::api::ApiError {
+        status: 403,
+        code: "seats_full",
+        message: format!(
+            "This workspace has all its {max} seats taken. Remove someone, or upgrade."
+        ),
+    }
+}
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Limits {

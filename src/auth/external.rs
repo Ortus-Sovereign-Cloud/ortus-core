@@ -351,6 +351,7 @@ pub async fn check_id_token(
 /// The Ortus account for the person the provider vouched for.
 async fn account_for(
     store: &dyn AsyncStore,
+    limits: &crate::plans::Limits,
     provider: &Provider,
     claims: &Value,
 ) -> Result<User, &'static str> {
@@ -381,6 +382,15 @@ async fn account_for(
     };
     let user = match (user, email) {
         (Some(user), _) => user,
+        (None, Some(_))
+            if provider.create_accounts
+                && crate::plans::seats_full(store, limits)
+                    .await
+                    .map_err(|_| "server")?
+                    .is_some() =>
+        {
+            return Err("seats_full");
+        }
         (None, Some(email)) if provider.create_accounts => {
             let name = claims["name"].as_str().unwrap_or(email);
             accounts::create(
@@ -509,7 +519,7 @@ fn callback(
                 return failed("refused");
             }
         };
-        let user = match account_for(store, &provider, &claims).await {
+        let user = match account_for(store, &ortus.limits(), &provider, &claims).await {
             Ok(user) if user.state == State::Active => user,
             Ok(_) => return failed("no_account"),
             Err(reason) => return failed(reason),

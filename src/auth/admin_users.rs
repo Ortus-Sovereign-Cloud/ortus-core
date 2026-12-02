@@ -389,6 +389,9 @@ async fn invite_one(ortus: &Instance, me: &User, input: &Invite) -> Result<(User
     let account = accounts::normal_email(&input.email).unwrap_or_default();
     let send_to = personal(input.send_to.as_deref(), &account)?;
     let store = ortus.store.as_ref();
+    if let Some(max) = crate::plans::seats_full(store, &ortus.limits()).await? {
+        return Err(crate::plans::seats_full_error(max));
+    }
     let user = accounts::create(
         store,
         &NewUser {

@@ -275,6 +275,7 @@ fn check_claims(
 
 async fn account_for(
     store: &dyn AsyncStore,
+    limits: &crate::plans::Limits,
     provider: &Provider,
     verified: &saml_verify::Verified,
 ) -> Result<User, &'static str> {
@@ -308,6 +309,15 @@ async fn account_for(
     };
     let user = match (user, email) {
         (Some(user), _) => user,
+        (None, Some(_))
+            if provider.create_accounts
+                && crate::plans::seats_full(store, limits)
+                    .await
+                    .map_err(|_| "server")?
+                    .is_some() =>
+        {
+            return Err("seats_full");
+        }
         (None, Some(email)) if provider.create_accounts => accounts::create(
             store,
             &NewUser {
@@ -434,7 +444,7 @@ fn acs(
         if !matches!(fresh, Ok(1)) {
             return refuse("the assertion was used before".into()).await;
         }
-        let user = match account_for(store, &provider, &verified).await {
+        let user = match account_for(store, &ortus.limits(), &provider, &verified).await {
             Ok(user) if user.state == State::Active => user,
             Ok(_) => return failed("no_account"),
             Err(reason) => return failed(reason),
