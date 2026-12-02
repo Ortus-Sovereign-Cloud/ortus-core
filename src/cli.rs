@@ -53,6 +53,10 @@ const HELP: &str =
                       free the name of a deleted hosted workspace
   hosted-plan <name> free|team [--seats N] [--storage-gb N]
                       put a hosted workspace on a plan
+  hosted-points <name>
+                      list a hosted workspace's restore points, newest first
+  hosted-restore <name> <point>
+                      restore a suspended hosted workspace to a restore point (what it held is kept aside)
   hosted-unlimited <name|email> on|off
                       no limits and no charge for a workspace, or every workspace a person owns
 
@@ -136,6 +140,23 @@ pub async fn run(name: &str, version: &str, apps: Vec<Arc<dyn App>>, args: &[Str
                 directory.set_unlimited(who, on, "operator", now).await?;
             }
             println!("ortus: {who} is {}", if on { "unlimited" } else { "on its plan's limits" });
+            Ok(())
+        })
+        .await,
+        ["hosted-points", name] => with_config(|config| async move {
+            let settings = crate::program::hosted_settings(&config)?;
+            let workspaces = crate::hosted::Workspaces::new(config, settings, apps).await?;
+            for point in workspaces.points_of(name).await? {
+                println!("{point}");
+            }
+            Ok(())
+        })
+        .await,
+        ["hosted-restore", name, point] => with_config(|config| async move {
+            let settings = crate::program::hosted_settings(&config)?;
+            let workspaces = crate::hosted::Workspaces::new(config, settings, apps).await?;
+            let aside = workspaces.restore(name, point, now_ms()).await?;
+            println!("ortus: {name} is at restore point {point}; what it held is at {} (delete it once satisfied); restore the workspace in the owner console", aside.display());
             Ok(())
         })
         .await,

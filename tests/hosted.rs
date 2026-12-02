@@ -523,3 +523,97 @@ fn a_suspended_workspace_is_never_woken() {
     );
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// The phones find a hosted workspace from a mailbox address there
+/// (`olena@alpha.ortus.cc`): the workspace names itself at
+/// `/.well-known/ortus`.
+#[test]
+fn the_phones_find_a_workspace_from_its_mail_domain() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (_, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    let client = TestClient::new(HostedApp::new(Arc::clone(&workspaces)));
+    let found = client
+        .get("/.well-known/ortus")
+        .header("Host", "alpha.ortus.test")
+        .send();
+    assert_eq!(200, found.status(), "{}", found.body_text());
+    let named: Value = serde_json::from_str(found.body_text()).unwrap();
+    assert_eq!("http://alpha.ortus.test", named["server"]);
+    drop(alpha);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The operator restores one workspace to a restore point: only while it
+/// is suspended (nothing has it open); what it held is kept aside.
+#[test]
+fn one_workspace_is_restored_to_a_restore_point() {
+    let root =
+        std::env::temp_dir().join(format!("ortus-hosted-{}", ortus_core::auth::random_hex(6)));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        root: root.clone(),
+        domain: "ortus.test".into(),
+        scheme: "http".into(),
+    };
+    let workspaces = rt
+        .block_on(Workspaces::new(base(&root), settings, Vec::new()))
+        .unwrap();
+    let (_, alpha) = rt.block_on(workspaces.create("alpha", 0)).unwrap();
+    signed_in(&alpha, "olena@alpha.ortus.test", Role::Owner);
+    rt.block_on(ortus_core::points::run(&alpha)).unwrap();
+    let points = rt.block_on(workspaces.points_of("alpha")).unwrap();
+    assert_eq!(1, points.len(), "{points:?}");
+    // After the point: someone new.
+    signed_in(&alpha, "late@alpha.ortus.test", Role::Member);
+    let people = |instance: &Arc<ortus_core::instance::Instance>| {
+        rt.block_on(ortus_core::plans::seats_used(instance.store.as_ref()))
+            .unwrap()
+    };
+    assert_eq!(2, people(&alpha));
+
+    assert!(
+        rt.block_on(workspaces.restore("alpha", &points[0], 1))
+            .is_err(),
+        "not while active"
+    );
+    drop(alpha);
+    rt.block_on(workspaces.directory().set_suspended("alpha", true))
+        .unwrap();
+    workspaces.close_idle(i64::MAX);
+    let aside = rt
+        .block_on(workspaces.restore("alpha", &points[0], 1))
+        .unwrap();
+    assert!(aside.join("ortus.db").exists(), "what it held, kept aside");
+    rt.block_on(workspaces.directory().set_suspended("alpha", false))
+        .unwrap();
+    let again = rt
+        .block_on(workspaces.instance_for_host("alpha.ortus.test", 2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(1, people(&again), "as at the point");
+    assert!(rt
+        .block_on(ortus_core::auth::accounts::by_email(
+            again.store.as_ref(),
+            "olena@alpha.ortus.test"
+        ))
+        .unwrap()
+        .is_some());
+    drop(again);
+    std::fs::remove_dir_all(&root).ok();
+}

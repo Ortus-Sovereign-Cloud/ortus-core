@@ -971,6 +971,86 @@ impl Workspaces {
         Ok(())
     }
 
+    /// The restore points of workspace `name`, newest first.
+    pub async fn points_of(&self, name: &str) -> Result<Vec<String>, String> {
+        let ws = self
+            .directory
+            .by_name(name)
+            .await?
+            .ok_or_else(|| format!("{name} is not a workspace"))?;
+        let config = workspace_config(&self.base, &self.settings, &ws);
+        let dest = crate::points::destination(&config)?;
+        // Whole points only: points/<name>/manifest.json is written last.
+        let mut names: Vec<String> = dest
+            .list("points/")
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter_map(|key| {
+                key.strip_prefix("points/")?
+                    .strip_suffix("/manifest.json")
+                    .map(str::to_string)
+            })
+            .filter(|n| crate::points::time_of(n).is_some())
+            .collect();
+        names.sort();
+        names.dedup();
+        names.reverse();
+        Ok(names)
+    }
+
+    /// Restores workspace `name` (suspended, so nothing has it open) to its
+    /// restore point `point`. What it held is moved aside, not deleted;
+    /// answers where. Files on local disk only.
+    pub async fn restore(&self, name: &str, point: &str, now_ms: i64) -> Result<PathBuf, String> {
+        let ws = self
+            .directory
+            .by_name(name)
+            .await?
+            .ok_or_else(|| format!("{name} is not a workspace"))?;
+        if ws.state != "suspended" {
+            return Err(format!(
+                "suspend {name} first (the owner console), so nothing has it open while it is restored"
+            ));
+        }
+        let config = workspace_config(&self.base, &self.settings, &ws);
+        if !matches!(config.files, FileStore::Local { .. }) {
+            return Err("its files are in an object store: move them aside by hand first".into());
+        }
+        let keys = crate::secrets::Keyring::load(&config.data_dir, None)?;
+        let dest = crate::points::destination(&config)?;
+        crate::points::verify(&dest, point, &keys)
+            .await
+            .map_err(|e| e.to_string())?;
+        let taken = self
+            .settings
+            .root
+            .join(format!("restore-{}-{now_ms}", ws.id));
+        crate::points::export(&dest, point, &taken)
+            .await
+            .map_err(|e| e.to_string())?;
+        let schemas = crate::instance::schemas(&self.apps);
+        let checked = crate::backup::check(&taken, &schemas).map_err(|e| e.to_string())?;
+        // What it held goes aside; its key comes back with it.
+        let aside = config
+            .data_dir
+            .with_file_name(format!("{}.before-{now_ms}", ws.id));
+        std::fs::rename(&config.data_dir, &aside).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
+        let key = aside.join("secrets.key");
+        if key.exists() {
+            std::fs::copy(&key, config.data_dir.join("secrets.key")).map_err(|e| e.to_string())?;
+        }
+        let store = config.open_store().await.map_err(|e| e.to_string())?;
+        let files = config.open_files().map_err(|e| e.to_string())?;
+        crate::backup::restore(&checked, &schemas, store.as_ref(), &files, now_ms)
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::secrets::check(store.as_ref(), &keys).await?;
+        std::fs::remove_dir_all(&taken).ok();
+        Ok(aside)
+    }
+
     /// Closes the open workspace named `name` at once (suspended).
     pub fn close_by_name(&self, name: &str) {
         let suffix = format!("//{name}.{}", self.settings.domain);
