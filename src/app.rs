@@ -188,6 +188,16 @@ pub trait App: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// A hosted workspace was just made, at `domain` (`name.ortus.cc`):
+    /// what the app sets up for it (mail takes the domain as its own).
+    fn workspace_created<'a>(
+        &'a self,
+        _instance: &'a Arc<Instance>,
+        _domain: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Offers services to other apps, once at start.
     fn provide(&self, _instance: &Arc<Instance>, _services: &Services) {}
 

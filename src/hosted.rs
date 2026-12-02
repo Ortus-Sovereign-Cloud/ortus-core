@@ -80,19 +80,22 @@ const RESERVED: &[&str] = &[
 /// The directory's own schema, migrated like every other.
 const DIRECTORY_SCHEMA: crate::storage::Schema = crate::storage::Schema {
     app: "hosted.directory",
-    migrations: &[crate::storage::Migration {
-        version: 1,
-        name: "workspaces",
-        // `wake_at`: when a closed workspace has work to do (a queued
-        // job, the hourly and daily sweeps).
-        sql: "CREATE TABLE IF NOT EXISTS hosted_workspaces (
+    migrations: &[
+        crate::storage::Migration {
+            version: 1,
+            name: "workspaces",
+            // `wake_at`: when a closed workspace has work to do (a queued
+            // job, the hourly and daily sweeps).
+            sql: "CREATE TABLE IF NOT EXISTS hosted_workspaces (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
             state TEXT NOT NULL,
             created_at BIGINT NOT NULL,
             wake_at BIGINT NOT NULL DEFAULT 0
         )",
-    }],
+        },
+        crate::hosted_front::SIGNUP,
+    ],
 };
 
 impl Directory {
@@ -168,6 +171,23 @@ impl Directory {
             .execute(
                 "UPDATE hosted_workspaces SET wake_at = $1 WHERE id = $2",
                 &[at_ms.into(), id.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The directory's own database (the front's tables are there too).
+    pub(crate) fn store(&self) -> &SqliteStore {
+        &self.store
+    }
+
+    /// Records the owner's own address (outside the workspace) of `id`.
+    pub async fn set_contact(&self, id: &str, email: &str) -> Result<(), String> {
+        self.store
+            .execute(
+                "UPDATE hosted_workspaces SET contact = $1 WHERE id = $2",
+                &[email.into(), id.into()],
             )
             .await
             .map(|_| ())
@@ -350,6 +370,20 @@ impl Workspaces {
 
     pub fn directory(&self) -> &Directory {
         &self.directory
+    }
+
+    /// The settings every workspace starts from.
+    pub fn base(&self) -> &Config {
+        &self.base
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Whether `host` is the front (`app.<domain>`): sign-up, not a workspace.
+    fn is_front(&self, host: &str) -> bool {
+        host == format!("app.{}", self.settings.domain)
     }
 
     /// The workspace a host name serves, if it is `<name>.<domain>`.
@@ -622,6 +656,13 @@ impl Application for HostedApp {
         let Some(host) = host_of(request) else {
             return Ok(not_found(request));
         };
+        if self.workspaces.is_front(&host) {
+            return Ok(crate::runtime::block_on(crate::hosted_front::answer(
+                &self.workspaces,
+                request,
+                connection,
+            )));
+        }
         let Some(name) = self.workspaces.name_of(&host) else {
             return Ok(not_found(request));
         };
@@ -656,6 +697,9 @@ impl Application for HostedApp {
             let Some(host) = host_of(request) else {
                 return Ok(not_found(request));
             };
+            if workspaces.is_front(&host) {
+                return Ok(crate::hosted_front::answer(&workspaces, request, connection).await);
+            }
             let open = match workspaces.for_host(&host, crate::program::now_ms()).await {
                 Ok(Some(open)) => open,
                 Ok(None) => return Ok(not_found(request)),

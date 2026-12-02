@@ -60,6 +60,17 @@ async fn create(request: &Request, ortus: &Arc<Instance>) -> Result<Response, Ap
         .as_deref()
         .and_then(crate::form::safe_return)
         .unwrap_or_else(|| "/".to_string());
+    let (url, expires_at) = issue(ortus, &me.id, &next).await?;
+    Ok(ok(&json!({ "url": url, "expires_at": expires_at })))
+}
+
+/// A ticket for person `user_id`, and the address (with `next`, a path on
+/// this site) that uses it: answers (url, expires_at).
+pub async fn issue(
+    ortus: &Instance,
+    user_id: &str,
+    next: &str,
+) -> crate::storage::StoreResult<(String, i64)> {
     let store = ortus.store.as_ref();
     let token = super::random_hex(24);
     let now = now_ms();
@@ -68,21 +79,21 @@ async fn create(request: &Request, ortus: &Arc<Instance>) -> Result<Response, Ap
     store
         .execute(
             "DELETE FROM core_web_tickets WHERE user_id = $1 AND (used_at IS NOT NULL OR expires_at < $2)",
-            &[me.id.as_str().into(), now.into()],
+            &[user_id.into(), now.into()],
         )
         .await?;
     store
         .execute(
             "INSERT INTO core_web_tickets (token_hash, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
-            &[sha256_hex(&token).into(), me.id.as_str().into(), now.into(), expires_at.into()],
+            &[sha256_hex(&token).into(), user_id.into(), now.into(), expires_at.into()],
         )
         .await?;
     let url = format!(
         "{}/session/web#t={token}&next={}",
         ortus.config.public_url,
-        encode(&next)
+        encode(next)
     );
-    Ok(ok(&json!({ "url": url, "expires_at": expires_at })))
+    Ok((url, expires_at))
 }
 
 fn encode(text: &str) -> String {

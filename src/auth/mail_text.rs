@@ -42,6 +42,21 @@ pub fn signup_code(language: &str, code: &str, site: &str) -> (String, String) {
     )
 }
 
+/// A line for a sign-up message: where to look if it went astray, and
+/// how to make the next ones arrive.
+pub fn spam_note(language: &str) -> &'static str {
+    match language {
+        "pl" => "Jeśli ta wiadomość trafiła do spamu, oznacz ją jako „to nie spam”, aby kolejne docierały do skrzynki odbiorczej.",
+        "uk" => "Якщо цей лист потрапив у спам, позначте його як «не спам», щоб наступні листи надходили до вхідних.",
+        "de" => "Falls diese Nachricht im Spam-Ordner gelandet ist, markieren Sie sie als „kein Spam“, damit die nächsten im Posteingang ankommen.",
+        "fr" => "Si ce message est arrivé dans les indésirables, marquez-le comme « non indésirable » pour que les suivants arrivent dans votre boîte de réception.",
+        "es" => "Si este mensaje llegó a la carpeta de spam, márquelo como «no es spam» para que los siguientes lleguen a la bandeja de entrada.",
+        "it" => "Se questo messaggio è finito nello spam, lo segni come «non spam» perché i prossimi arrivino nella posta in arrivo.",
+        "ar" => "إن وصلت هذه الرسالة إلى مجلد البريد العشوائي، فضع عليها علامة «ليست بريدًا عشوائيًا» لتصل الرسائل التالية إلى صندوق الوارد.",
+        _ => "If this message was in your spam folder, mark it as not spam so the next ones reach your inbox.",
+    }
+}
+
 /// The message to an address that already has an account, sent instead
 /// of a code (so the sign-up form does not tell who has an account).
 pub fn already_signed_up(language: &str, site: &str) -> (String, String) {
