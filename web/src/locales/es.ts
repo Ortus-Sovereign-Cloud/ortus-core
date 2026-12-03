@@ -517,6 +517,7 @@ const es: Messages = {
   "billing.off": "La compra aún no está abierta.",
   "billing.tooFewSeats": "Compre al menos las plazas en uso.",
   "billing.failed": "El servicio de pago no ha respondido. Inténtelo de nuevo.",
+  "billing.declined": "El pago no se ha completado, así que no ha cambiado nada. Cambie la tarjeta en «Gestionar facturación» e inténtelo de nuevo.",
   "billing.keeps": "Cambiar o terminar un plan nunca borra nada: por encima de los límites de un plan menor, solo esperan las cosas nuevas.",
   "console.title": "Espacios",
   "console.summary": "{total} espacios; {today} creados hoy.",

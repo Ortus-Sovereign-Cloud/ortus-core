@@ -517,6 +517,7 @@ const en = {
   "billing.off": "Buying is not open yet.",
   "billing.tooFewSeats": "Buy at least the seats in use.",
   "billing.failed": "The payment service did not answer. Try again.",
+  "billing.declined": "The payment did not go through, so nothing changed. Change the card in Manage billing, then try again.",
   "billing.keeps": "Changing or ending a plan never deletes anything: past a lower plan's limits, only new things wait.",
   "console.title": "Workspaces",
   "console.summary": "{total} workspaces; {today} made today.",

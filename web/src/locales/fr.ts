@@ -516,6 +516,7 @@ const fr: Messages = {
   "billing.off": "L’achat n’est pas encore ouvert.",
   "billing.tooFewSeats": "Achetez au moins les places utilisées.",
   "billing.failed": "Le service de paiement n’a pas répondu. Réessayez.",
+  "billing.declined": "Le paiement n’est pas passé : rien n’a changé. Changez la carte dans « Gérer la facturation », puis réessayez.",
   "billing.keeps": "Changer ou arrêter une offre ne supprime jamais rien : au-delà des limites d’une offre inférieure, seuls les nouveaux éléments attendent.",
   "console.title": "Espaces",
   "console.summary": "{total} espaces ; {today} créés aujourd’hui.",

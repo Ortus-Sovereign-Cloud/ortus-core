@@ -175,6 +175,7 @@ fn status(code: u16) -> &'static StatusCodeReasonPhrase {
     match code {
         400 => STATUS_CODE_REASON_PHRASE.n400_bad_request,
         401 => STATUS_CODE_REASON_PHRASE.n401_unauthorized,
+        402 => STATUS_CODE_REASON_PHRASE.n402_payment_required,
         403 => STATUS_CODE_REASON_PHRASE.n403_forbidden,
         404 => STATUS_CODE_REASON_PHRASE.n404_not_found,
         409 => STATUS_CODE_REASON_PHRASE.n409_conflict,

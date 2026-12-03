@@ -516,6 +516,7 @@ const de: Messages = {
   "billing.off": "Der Kauf ist noch nicht geöffnet.",
   "billing.tooFewSeats": "Kaufen Sie mindestens die belegten Plätze.",
   "billing.failed": "Der Zahlungsdienst hat nicht geantwortet. Versuchen Sie es erneut.",
+  "billing.declined": "Die Zahlung ist nicht durchgegangen, daher wurde nichts geändert. Ändern Sie die Karte unter „Abrechnung verwalten“ und versuchen Sie es erneut.",
   "billing.keeps": "Ein Plan zu ändern oder zu beenden löscht nie etwas: über den Grenzen eines kleineren Plans warten nur neue Dinge.",
   "console.title": "Arbeitsbereiche",
   "console.summary": "{total} Arbeitsbereiche; heute angelegt: {today}.",

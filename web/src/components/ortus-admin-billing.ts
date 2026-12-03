@@ -131,7 +131,12 @@ export class OrtusAdminBilling extends LitElement {
       this.saved = true;
     } catch (error) {
       const code = error instanceof ApiError ? error.code : "";
-      this.error = code === "seats" ? "billing.tooFewSeats" : "billing.failed";
+      this.error =
+        code === "seats"
+          ? "billing.tooFewSeats"
+          : code === "payment_declined"
+            ? "billing.declined"
+            : "billing.failed";
     } finally {
       this.busy = false;
     }
@@ -149,8 +154,10 @@ export class OrtusAdminBilling extends LitElement {
     try {
       await call("POST", "/workspace/billing/storage", { blocks });
       this.storageSaved = true;
-    } catch {
-      this.error = "billing.failed";
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : "";
+      this.error =
+        code === "payment_declined" ? "billing.declined" : "billing.failed";
     } finally {
       this.busy = false;
     }

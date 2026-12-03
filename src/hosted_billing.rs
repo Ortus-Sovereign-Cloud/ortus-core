@@ -373,17 +373,18 @@ async fn owner_call(
             } else {
                 "none"
             };
-            stripe
-                .call(
-                    "POST",
-                    &format!("/v1/subscriptions/{subscription}"),
-                    &[
-                        ("items[0][id]".into(), item),
-                        ("items[0][quantity]".into(), input.seats.to_string()),
-                        ("proration_behavior".into(), proration.into()),
-                    ],
-                )
+            let mut form = vec![
+                ("items[0][id]".to_string(), item),
+                ("items[0][quantity]".into(), input.seats.to_string()),
+                ("proration_behavior".into(), proration.into()),
+            ];
+            if input.seats > had {
+                form.push(("payment_behavior".into(), "pending_if_incomplete".into()));
+            }
+            let changed = stripe
+                .call("POST", &format!("/v1/subscriptions/{subscription}"), &form)
                 .await?;
+            paid_or_pending(&changed)?;
             Ok(ok(&json!({ "seats": input.seats })))
         }
         // Storage on top of a running subscription, in blocks of 50 GB:
@@ -443,9 +444,15 @@ async fn owner_call(
                     form.push(("items[0][quantity]".into(), n.to_string()));
                 }
             }
-            stripe
+            // More is only applied once it is paid: a declined card leaves
+            // the subscription as it was (and not past due).
+            if input.blocks > had {
+                form.push(("payment_behavior".into(), "pending_if_incomplete".into()));
+            }
+            let changed = stripe
                 .call("POST", &format!("/v1/subscriptions/{subscription}"), &form)
                 .await?;
+            paid_or_pending(&changed)?;
             Ok(ok(&json!({ "blocks": input.blocks })))
         }
         ("POST", "/portal") => {
@@ -485,6 +492,19 @@ fn item_of(subscription: &Value, key: impl Fn(&str) -> bool) -> Option<Value> {
         .iter()
         .find(|i| i["price"]["lookup_key"].as_str().is_some_and(&key))
         .cloned()
+}
+
+/// An increase made with `pending_if_incomplete` whose payment did not go
+/// through: Stripe keeps it as a pending update and nothing changes.
+fn paid_or_pending(subscription: &Value) -> Result<(), ApiError> {
+    if subscription["pending_update"].is_object() {
+        return Err(error(
+            402,
+            "payment_declined",
+            "The payment did not go through, so nothing changed. Change the card in the billing portal and try again.",
+        ));
+    }
+    Ok(())
 }
 
 fn internal(e: String) -> ApiError {
@@ -706,6 +726,13 @@ async fn apply(
             } else {
                 "free"
             }
+        }
+        // A declined increase (a pending update) changes nothing: the
+        // subscription stays as it was, and is not past due.
+        "invoice.payment_failed"
+            if object["billing_reason"].as_str() == Some("subscription_update") =>
+        {
+            "pending_change"
         }
         "invoice.payment_failed" | "invoice.paid" => {
             let subscription = object["subscription"]

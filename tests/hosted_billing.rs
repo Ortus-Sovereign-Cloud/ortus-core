@@ -61,6 +61,11 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
                     {"id": "si_storage", "quantity": 2, "price": {"lookup_key": "ortus_storage_50gb_monthly"}},
                     {"id": "si_1", "quantity": 5, "price": {"lookup_key": "ortus_team_monthly"}}
                 ]}})
+            } else if first.starts_with("POST /v1/subscriptions/sub_1")
+                && text.contains("quantity%5D=99")
+            {
+                // A declined card on an increase: kept as a pending update.
+                json!({"id": "sub_1", "pending_update": {"expires_at": 1}})
             } else if first.starts_with("POST /v1/subscriptions/sub_1") {
                 json!({"id": "sub_1"})
             } else if first.starts_with("POST /v1/billing_portal/sessions") {
@@ -333,6 +338,26 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
     ] {
         assert!(sent.contains(part), "{part} in {sent}");
     }
+    assert!(
+        sent.contains("payment_behavior=pending_if_incomplete"),
+        "{sent}"
+    );
+    // A declined card: nothing changed, and the owner is told so.
+    let declined = owner_call(
+        "POST",
+        &owner,
+        "/api/v1/workspace/billing/seats",
+        r#"{"seats":99}"#,
+    );
+    assert_eq!(402, declined.status(), "{}", declined.body_text());
+    assert_eq!("payment_declined", json_of(&declined)["error"]["code"]);
+    let pending = event(
+        "evt_6a",
+        "invoice.payment_failed",
+        170,
+        json!({"subscription": "sub_1", "billing_reason": "subscription_update"}),
+    );
+    assert_eq!("pending_change", outcome(deliver(&pending, true)));
     owner_call(
         "POST",
         &owner,
@@ -348,7 +373,7 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         .cloned()
         .unwrap();
     assert!(
-        sent.contains("proration_behavior=none"),
+        sent.contains("proration_behavior=none") && !sent.contains("payment_behavior"),
         "fewer: from the next renewal"
     );
 
@@ -375,6 +400,7 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         "items%5B0%5D%5Bid%5D=si_storage",
         "items%5B0%5D%5Bquantity%5D=3",
         "proration_behavior=always_invoice",
+        "payment_behavior=pending_if_incomplete",
     ] {
         assert!(sent.contains(part), "{part} in {sent}");
     }

@@ -517,6 +517,7 @@ const it: Messages = {
   "billing.off": "L’acquisto non è ancora aperto.",
   "billing.tooFewSeats": "Acquisti almeno i posti in uso.",
   "billing.failed": "Il servizio di pagamento non ha risposto. Riprovi.",
+  "billing.declined": "Il pagamento non è andato a buon fine, quindi non è cambiato nulla. Cambi la carta in «Gestisci fatturazione» e riprovi.",
   "billing.keeps": "Cambiare o terminare un piano non elimina mai nulla: oltre i limiti di un piano inferiore, attendono solo le cose nuove.",
   "console.title": "Spazi",
   "console.summary": "{total} spazi; {today} creati oggi.",

@@ -516,6 +516,7 @@ const pl: Messages = {
   "billing.off": "Zakupy nie są jeszcze otwarte.",
   "billing.tooFewSeats": "Kup co najmniej tyle miejsc, ile jest w użyciu.",
   "billing.failed": "Serwis płatności nie odpowiedział. Spróbuj ponownie.",
+  "billing.declined": "Płatność nie przeszła, więc nic się nie zmieniło. Zmień kartę w „Zarządzaj płatnościami” i spróbuj ponownie.",
   "billing.keeps": "Zmiana lub zakończenie planu nigdy niczego nie usuwa: ponad limity niższego planu czekają tylko nowe rzeczy.",
   "console.title": "Przestrzenie",
   "console.summary": "Przestrzeni: {total}; dziś utworzono: {today}.",
