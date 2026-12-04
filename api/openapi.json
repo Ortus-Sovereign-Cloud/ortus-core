@@ -3825,7 +3825,7 @@
             "session": []
           }
         ],
-        "summary": "One's notifications, newest first, with unread counts by kind (mention, approval, alert, update) and quiet hours.",
+        "summary": "One's notifications, newest first, with unread counts by kind (mention, approval, alert, update) and quiet hours; in a focus block what came in it waits (held: from, to, apps), ?held=1 shows it.",
         "tags": [
           "notifications"
         ]

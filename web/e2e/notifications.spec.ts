@@ -82,3 +82,33 @@ test("the panel groups by day, answers an invitation and marks everything read",
   await expect.poll(() => read.some((r) => (r as { all?: boolean }).all === true)).toBe(true);
   await expect(panel.getByRole("button", { name: en["notify.markAll"] })).toBeDisabled();
 });
+
+test("a focus block holds what came in it, and Show shows it", async ({ page }) => {
+  const from = new Date();
+  from.setHours(9, 0, 0, 0);
+  const to = new Date(from.getTime() + 3_600_000);
+  const asked: string[] = [];
+  await page.route("**/api/v1/notifications**", (route) => {
+    const url = route.request().url();
+    if (!url.includes("/notifications?") && !url.endsWith("/notifications")) return route.fallback();
+    asked.push(url);
+    const shown = url.includes("held=1");
+    return route.fulfill({
+      json: {
+        items: shown ? [{ id: "h1", app: "chat", kind: "mention", title: "Held one", detail: "", path: "/chat", at: Date.now(), read: false, key: null, args: null }] : [],
+        unread: shown ? 1 : 0,
+        counts: {},
+        quiet: { from: null, to: null, dnd: false },
+        held: shown ? null : { from: from.getTime(), to: to.getTime(), apps: { chat: 6, mail: 2 } },
+      },
+    });
+  });
+  await page.goto("/settings");
+  await page.getByRole("button", { name: /^Notifications/ }).click();
+  const panel = page.getByRole("dialog", { name: en["notify.title"] });
+  await expect(panel.getByRole("status")).toContainText("Held during your focus block, 09:00 – 10:00:");
+  await expect(panel.getByRole("status")).toContainText("6 messages, 2 mails");
+  await panel.getByRole("button", { name: en["notify.showHeld"] }).click();
+  await expect(panel).toContainText("Held one");
+  expect(asked.some((u) => u.includes("held=1"))).toBe(true);
+});

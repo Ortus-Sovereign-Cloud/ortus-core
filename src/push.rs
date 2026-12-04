@@ -703,6 +703,14 @@ pub async fn send_job(instance: &Instance, payload: &str) -> Result<(), String> 
         .await
         .map_err(fail)?
         .is_empty();
+    // In a focus block only calls reach the phone; the rest waits.
+    if !call
+        && crate::notify::focus_now(instance, &job.user, now_ms())
+            .await
+            .is_some()
+    {
+        return Ok(());
+    }
     let own = Apns::from_env();
     let mut errors = Vec::new();
     for d in &devices {

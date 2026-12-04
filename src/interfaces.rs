@@ -57,6 +57,17 @@ pub trait Calendar: Send + Sync {
         to_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<AgendaItem>, String>>;
 
+    /// The person's focus time going on at `now_ms`, if any: (start, end).
+    /// Notifications that come in it wait (calls excepted).
+    fn focus_now<'a>(
+        &'a self,
+        user: &'a str,
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<Option<(i64, i64)>, String>> {
+        let _ = (user, now_ms);
+        Box::pin(async { Ok(None) })
+    }
+
     /// When everyone in `people` (addresses here) is free for `minutes`
     /// between two times: up to `limit` starts (Unix ms).
     fn free_times<'a>(
@@ -218,6 +229,18 @@ pub trait Chat: Send + Sync {
         room: &'a str,
     ) -> BoxFuture<'a, Result<Option<ChatRoom>, String>> {
         let _ = (user, room);
+        Box::pin(async { Err("not supported".to_string()) })
+    }
+
+    /// A private room made by the person for `members` (user ids here), as
+    /// an event's own room for its call: its id.
+    fn create_room<'a>(
+        &'a self,
+        user: &'a str,
+        name: &'a str,
+        members: &'a [String],
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let _ = (user, name, members);
         Box::pin(async { Err("not supported".to_string()) })
     }
 

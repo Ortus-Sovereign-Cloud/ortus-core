@@ -23,6 +23,8 @@ interface Listing {
   unread: number;
   counts: Record<string, number>;
   quiet: { from: string | null; to: string | null; dnd: boolean };
+  /** What waits until a focus block ends, by app. */
+  held?: { from: number; to: number; apps: Record<string, number> } | null;
 }
 
 type Tab = "all" | "mention" | "approval" | "alert";
@@ -258,6 +260,35 @@ export class OrtusNotifications extends LitElement {
     .open {
       flex: none;
     }
+    .held {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-block: 12px 0;
+      margin-inline: 24px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(198, 240, 107, 0.08);
+      border: 1px solid rgba(198, 240, 107, 0.25);
+      font-size: 13px;
+      color: var(--ortus-text-2);
+    }
+    .held span {
+      flex: 1;
+    }
+    .held strong {
+      color: var(--ortus-text);
+    }
+    .held button {
+      block-size: 32px;
+      padding-inline: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--ortus-line-input, #333846);
+      background: transparent;
+      color: var(--ortus-text);
+      font: 500 13px var(--ortus-font);
+      cursor: pointer;
+    }
     .said {
       margin: 0;
       font-size: 13px;
@@ -305,8 +336,18 @@ export class OrtusNotifications extends LitElement {
     clearInterval(this.timer);
   }
 
+  /** Shown although a focus block holds it (the banner's Show). */
+  @state() private showHeld = false;
+
   private async load(): Promise<void> {
-    this.listing = await call<Listing>("GET", "/notifications").catch(() => this.listing);
+    this.listing = await call<Listing>("GET", this.showHeld ? "/notifications?held=1" : "/notifications").catch(() => this.listing);
+  }
+
+  /** "6 messages, 2 mails" for what a focus block holds. */
+  private heldWords(apps: Record<string, number>): string {
+    return Object.entries(apps)
+      .map(([app, count]) => t(this.localize, (app === "chat" ? "notify.held.chat" : app === "mail" ? "notify.held.mail" : "notify.held.other") as MessageKey, { count }))
+      .join(", ");
   }
 
   private async go(item: Item, e: Event): Promise<void> {
@@ -437,6 +478,25 @@ export class OrtusNotifications extends LitElement {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" /></svg>
           </a>
         </header>
+        ${l?.held
+          ? html`<div class="held" role="status">
+              <span
+                >${t(this.localize, "notify.heldDuring", {
+                  from: new Intl.DateTimeFormat(document.documentElement.lang || undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(l.held.from)),
+                  to: new Intl.DateTimeFormat(document.documentElement.lang || undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(l.held.to)),
+                })}
+                <strong>${this.heldWords(l.held.apps)}</strong></span
+              >
+              <button
+                @click=${() => {
+                  this.showHeld = true;
+                  void this.load();
+                }}
+              >
+                ${t(this.localize, "notify.showHeld")}
+              </button>
+            </div>`
+          : nothing}
         <div class="tabs" role="toolbar" aria-label=${t(this.localize, "notify.filter")}>
           ${tabs.map(([k, label, n]) => html`<button aria-pressed=${this.tab === k ? "true" : "false"} @click=${() => (this.tab = k)}>${label}${n ? ` ${n}` : ""}</button>`)}
         </div>

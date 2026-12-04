@@ -156,6 +156,20 @@ pub async fn add_in(tx: &mut dyn AsyncTx, user: &str, n: &Notice<'_>) -> StoreRe
     Ok(())
 }
 
+/// The person's focus time now, from the calendar (if it is installed).
+pub async fn focus_now(instance: &Instance, user: &str, now: i64) -> Option<(i64, i64)> {
+    let calendar = instance
+        .service::<dyn crate::interfaces::Calendar>()
+        .await
+        .ok()?;
+    calendar.focus_now(user, now).await.ok().flatten()
+}
+
+/// What waits until a focus block ends: unread, came in it, not a call.
+fn held(app: &str, at: i64, read: bool, focus: Option<(i64, i64)>) -> bool {
+    matches!(focus, Some((start, _)) if !read && at >= start && app != "calls")
+}
+
 async fn list(request: &Request, instance: &Arc<Instance>) -> Result<Response, ApiError> {
     let me = crate::auth::current(request, instance)
         .await
@@ -165,17 +179,47 @@ async fn list(request: &Request, instance: &Arc<Instance>) -> Result<Response, A
     let rows = s
         .query("SELECT id, app, kind, title, detail, path, at, read_at, template FROM core_notifications WHERE user_id = $1 ORDER BY at DESC, id DESC LIMIT 50", &[me.id.as_str().into()])
         .await?;
-    let items: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let template: Value = serde_json::from_str(r.text(8).unwrap_or("null")).unwrap_or(Value::Null);
-            json!({"id": r.text(0), "app": r.text(1), "kind": r.text(2), "title": r.text(3), "detail": r.text(4), "path": r.text(5), "at": r.int(6), "read": r.int(7).is_some(), "key": template["key"], "args": template["args"]})
-        })
-        .collect();
+    // In a focus block, what came in it waits (?held=1 shows it anyway).
+    let show = request
+        .request_uri
+        .split_once('?')
+        .is_some_and(|(_, q)| q.split('&').any(|p| p == "held=1"));
+    let focus = focus_now(instance, &me.id, crate::program::now_ms()).await;
+    let waiting = if show { None } else { focus };
+    let mut apps = serde_json::Map::new();
+    let mut items = Vec::new();
+    for r in &rows {
+        let (app, at, read) = (
+            r.text(1).unwrap_or_default(),
+            r.int(6).unwrap_or(0),
+            r.int(7).is_some(),
+        );
+        if held(app, at, read, waiting) {
+            let n = apps.get(app).and_then(Value::as_i64).unwrap_or(0);
+            apps.insert(app.to_string(), json!(n + 1));
+            continue;
+        }
+        let template: Value =
+            serde_json::from_str(r.text(8).unwrap_or("null")).unwrap_or(Value::Null);
+        items.push(json!({"id": r.text(0), "app": app, "kind": r.text(2), "title": r.text(3), "detail": r.text(4), "path": r.text(5), "at": at, "read": read, "key": template["key"], "args": template["args"]}));
+    }
     let mut counts = json!({"mention": 0, "approval": 0, "alert": 0, "update": 0});
     for r in s.query("SELECT kind, COUNT(*) FROM core_notifications WHERE user_id = $1 AND read_at IS NULL GROUP BY kind", &[me.id.as_str().into()]).await? {
         if let Some(k) = r.text(0) {
             counts[k] = json!(r.int(1).unwrap_or(0));
+        }
+    }
+    // Held ones are not counted until the block ends.
+    for r in rows.iter().filter(|r| {
+        held(
+            r.text(1).unwrap_or_default(),
+            r.int(6).unwrap_or(0),
+            r.int(7).is_some(),
+            waiting,
+        )
+    }) {
+        if let Some(k) = r.text(2) {
+            counts[k] = json!((counts[k].as_i64().unwrap_or(0) - 1).max(0));
         }
     }
     let unread: i64 = ["mention", "approval", "alert", "update"]
@@ -192,8 +236,12 @@ async fn list(request: &Request, instance: &Arc<Instance>) -> Result<Response, A
         .first()
         .map(|r| json!({"from": r.text(0), "to": r.text(1), "dnd": r.int(2).unwrap_or(0) != 0}))
         .unwrap_or(json!({"from": null, "to": null, "dnd": false}));
+    let held = match (focus, apps.is_empty()) {
+        (Some((from, to)), false) => json!({"from": from, "to": to, "apps": apps}),
+        _ => Value::Null,
+    };
     Ok(ok(
-        &json!({"items": items, "unread": unread, "counts": counts, "quiet": quiet}),
+        &json!({"items": items, "unread": unread, "counts": counts, "quiet": quiet, "held": held}),
     ))
 }
 
@@ -372,7 +420,7 @@ fn h_settings(
 pub fn routes() -> Vec<Route> {
     let object = || json!({"type": "object"});
     vec![
-        Route { method: Method::Get, path: "/notifications", id: "notifications", tag: "notifications", summary: "One's notifications, newest first, with unread counts by kind (mention, approval, alert, update) and quiet hours.", access: Access::Signed, response: object, handler: h_list },
+        Route { method: Method::Get, path: "/notifications", id: "notifications", tag: "notifications", summary: "One's notifications, newest first, with unread counts by kind (mention, approval, alert, update) and quiet hours; in a focus block what came in it waits (held: from, to, apps), ?held=1 shows it.", access: Access::Signed, response: object, handler: h_list },
         Route { method: Method::Post, path: "/notifications/read", id: "notificationsRead", tag: "notifications", summary: "Marks notifications read: {ids} or {all: true}.", access: Access::Signed, response: object, handler: h_read },
         Route { method: Method::Patch, path: "/notifications/settings", id: "notificationsSettings", tag: "notifications", summary: "Quiet hours and do not disturb: {quietFrom, quietTo, dnd}.", access: Access::Signed, response: object, handler: h_settings },
     ]
