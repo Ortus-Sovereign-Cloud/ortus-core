@@ -106,6 +106,52 @@ fn personal(store: Arc<dyn AsyncStore>) {
         .status()
     );
 
+    // What colleagues see: title, phone, place; one's own time zone.
+    let card = read(
+        "PUT",
+        "/api/v1/me/profile",
+        &iryna,
+        &json!({"title": "Project architect", "phone": "+48 12 345 67 89", "place": "Kraków office"}).to_string(),
+    );
+    assert_eq!("Iryna Savchenko", card["name"], "the name stays: {card}");
+    assert_eq!("Project architect", card["title"]);
+    read(
+        "PUT",
+        "/api/v1/me/preferences",
+        &iryna,
+        &json!({"time_zone": "Europe/Warsaw"}).to_string(),
+    );
+    let mine = read("GET", "/api/v1/me/profile", &iryna, "");
+    assert_eq!(
+        ("Kraków office", "Europe/Warsaw"),
+        (
+            mine["place"].as_str().unwrap(),
+            mine["time_zone"].as_str().unwrap()
+        ),
+        "{mine}"
+    );
+    assert_eq!(
+        400,
+        send(
+            "PUT",
+            "/api/v1/me/preferences",
+            &iryna,
+            &json!({"time_zone": "Not a zone"}).to_string()
+        )
+        .status()
+    );
+    read(
+        "PUT",
+        "/api/v1/me/profile",
+        &iryna,
+        &json!({"phone": ""}).to_string(),
+    );
+    assert_eq!(
+        "",
+        read("GET", "/api/v1/me/profile", &iryna, "")["phone"],
+        "empty clears"
+    );
+
     // Devices: a second one, then signed out from the first.
     let user = block_on(ortus_core::auth::accounts::by_email(
         instance.store.as_ref(),

@@ -90,3 +90,31 @@ test("Today is in the person's language and fits a phone", async ({ page }) => {
   await page.locator("ortus-shell header .language > button").click();
   await page.locator('ortus-shell [role="menuitemradio"][lang="en"]').click();
 });
+
+test("an owner sees the first steps until they are done or put away", async ({ page }) => {
+  await withFeed(page);
+  let dismissed = false;
+  const steps = () => ({
+    steps: [
+      { id: "passkey", done: true, count: 1 },
+      { id: "people", done: true, count: 3 },
+      { id: "domain", done: false, domain: null },
+      { id: "mail", done: false },
+      { id: "phone", done: false },
+    ],
+    done: 2,
+    dismissed,
+  });
+  await page.route("**/api/v1/me/first-steps", (route) => route.fulfill({ json: steps() }));
+  await page.route("**/api/v1/me/first-steps/dismiss", (route) => ((dismissed = true), route.fulfill({ json: steps() })));
+  await page.goto("/");
+  const card = page.getByRole("region", { name: en["first.title"] });
+  await expect(card).toContainText("2 of 5 done");
+  await expect(card.getByRole("listitem")).toHaveCount(5);
+  await expect(card.getByRole("link", { name: en["first.domain.go"] })).toHaveAttribute("href", "/admin/domains");
+  await expect(card.getByRole("listitem").nth(1)).toContainText("Done: 3 people here");
+  expect(await axe(page)).toEqual([]);
+  await page.screenshot({ path: "test-results/screens/next-ui-first-run.png" });
+  await card.getByRole("button", { name: en["first.putAway"] }).click();
+  await expect(card).toHaveCount(0);
+});

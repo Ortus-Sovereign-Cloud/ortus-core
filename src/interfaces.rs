@@ -116,6 +116,19 @@ pub struct AgendaItem {
 pub trait MailDomains: Send + Sync {
     /// Whether `domain` (lower case) is one of this installation's.
     fn is_ours<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, bool>;
+
+    /// The mail domains an owner connected besides the one the
+    /// installation was made with, and whether each is checked (the
+    /// owner's first steps).
+    fn connected<'a>(&'a self) -> BoxFuture<'a, Vec<(String, bool)>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    /// Whether the person brought mail over from elsewhere (an import).
+    fn imported<'a>(&'a self, user: &'a str) -> BoxFuture<'a, bool> {
+        let _ = user;
+        Box::pin(async { false })
+    }
 }
 
 /// Provided by the mail app; used by the calendar to send invitations

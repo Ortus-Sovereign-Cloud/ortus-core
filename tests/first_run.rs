@@ -95,3 +95,46 @@ fn first_run_on_postgres() {
         first_run((fresh.open)());
     }
 }
+
+#[test]
+fn an_owners_first_steps() {
+    let instance = ortus_core::instance::testing::instance(Vec::new());
+    let client = TestClient::new(ortus_core::app(Arc::clone(&instance)));
+    let owner = signed_in(&instance, "maja@lumen.example", Role::Owner);
+    let member = signed_in(&instance, "aiko@lumen.example", Role::Member);
+    let get = |path: &str, method: &str, token: &str| {
+        let r = if method == "POST" {
+            client.post(path)
+        } else {
+            client.get(path)
+        };
+        r.header("Authorization", &format!("Bearer {token}"))
+            .header("X-Requested-With", "ortus")
+            .send()
+    };
+    assert_eq!(403, get("/api/v1/me/first-steps", "GET", &member).status());
+    let steps: Value =
+        serde_json::from_str(get("/api/v1/me/first-steps", "GET", &owner).body_text()).unwrap();
+    let ids: Vec<&str> = steps["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        vec!["passkey", "people", "phone"],
+        ids,
+        "no mail steps without mail: {steps}"
+    );
+    // Aiko is here: people is done.
+    assert_eq!(
+        serde_json::json!(true),
+        steps["steps"][1]["done"],
+        "{steps}"
+    );
+    assert_eq!(serde_json::json!(false), steps["dismissed"]);
+    let after: Value =
+        serde_json::from_str(get("/api/v1/me/first-steps/dismiss", "POST", &owner).body_text())
+            .unwrap();
+    assert_eq!(serde_json::json!(true), after["dismissed"], "{after}");
+}

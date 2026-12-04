@@ -1085,6 +1085,130 @@ async fn groups(_: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError
     Ok(ok(&json!({ "groups": list })))
 }
 
+#[derive(Deserialize)]
+struct NewGroup {
+    name: String,
+}
+
+/// An administrator makes a group by hand (beside the directory's).
+async fn add_group(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
+    let me = me_admin(request, ortus).await?;
+    let input: NewGroup = body(request)?;
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "A group's name is 1 to 100 characters.",
+        ));
+    }
+    let store = ortus.store.as_ref();
+    if !store
+        .query("SELECT 1 FROM core_groups WHERE name = $1", &[name.into()])
+        .await?
+        .is_empty()
+    {
+        return Err(ApiError::conflict("There is a group of that name."));
+    }
+    let id = format!("g_{}", super::random_hex(8));
+    store
+        .execute(
+            "INSERT INTO core_groups (id, name, created_at) VALUES ($1, $2, $3)",
+            &[id.as_str().into(), name.into(), now_ms().into()],
+        )
+        .await?;
+    super::audit(
+        ortus,
+        crate::audit::Event::new("people.group_made", crate::audit::Outcome::Done)
+            .by(&me.id)
+            .on(&id)
+            .with(json!({"name": name})),
+    )
+    .await;
+    groups(request, ortus).await
+}
+
+#[derive(Deserialize)]
+struct Members {
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
+/// People into and out of a group, by their ids.
+async fn group_members(
+    request: &Request,
+    params: &PathParams,
+    ortus: &Arc<Instance>,
+) -> Result<Response, ApiError> {
+    let me = me_admin(request, ortus).await?;
+    let input: Members = body(request)?;
+    if input.add.len() + input.remove.len() > 1000 {
+        return Err(ApiError::bad_request("At most 1000 people at once."));
+    }
+    let group = params.get("id").unwrap_or_default();
+    let store = ortus.store.as_ref();
+    if crate::people::group(store, group).await?.is_none() {
+        return Err(ApiError::not_found("There is no such group."));
+    }
+    for user in &input.add {
+        if accounts::by_id(store, user).await?.is_none() {
+            return Err(ApiError::not_found("There is no such person."));
+        }
+    }
+    let mut tx = store.begin().await?;
+    for user in &input.add {
+        tx.execute("INSERT INTO core_group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT (group_id, user_id) DO NOTHING", &[group.into(), user.as_str().into()]).await?;
+    }
+    for user in &input.remove {
+        tx.execute(
+            "DELETE FROM core_group_members WHERE group_id = $1 AND user_id = $2",
+            &[group.into(), user.as_str().into()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    super::audit(
+        ortus,
+        crate::audit::Event::new("people.group_changed", crate::audit::Outcome::Done)
+            .by(&me.id)
+            .on(group)
+            .with(json!({"added": input.add.len(), "removed": input.remove.len()})),
+    )
+    .await;
+    groups(request, ortus).await
+}
+
+/// A group goes, its people stay.
+async fn remove_group(
+    request: &Request,
+    params: &PathParams,
+    ortus: &Arc<Instance>,
+) -> Result<Response, ApiError> {
+    let me = me_admin(request, ortus).await?;
+    let group = params.get("id").unwrap_or_default();
+    let store = ortus.store.as_ref();
+    if crate::people::group(store, group).await?.is_none() {
+        return Err(ApiError::not_found("There is no such group."));
+    }
+    let mut tx = store.begin().await?;
+    tx.execute(
+        "DELETE FROM core_group_members WHERE group_id = $1",
+        &[group.into()],
+    )
+    .await?;
+    tx.execute("DELETE FROM core_groups WHERE id = $1", &[group.into()])
+        .await?;
+    tx.commit().await?;
+    super::audit(
+        ortus,
+        crate::audit::Event::new("people.group_removed", crate::audit::Outcome::Done)
+            .by(&me.id)
+            .on(group),
+    )
+    .await;
+    groups(request, ortus).await
+}
+
 macro_rules! h {
     ($name:ident, $inner:ident) => {
         fn $name(
@@ -1130,6 +1254,9 @@ h!(h_remove, remove, params);
 h!(h_leave, leave);
 h!(h_accept, accept, connection);
 h!(h_groups, groups);
+h!(h_add_group, add_group);
+h!(h_group_members, group_members, params);
+h!(h_remove_group, remove_group, params);
 
 fn any_object() -> Value {
     json!({"type": "object"})
@@ -1158,6 +1285,9 @@ pub fn routes() -> Vec<Route> {
         r(Method::Delete, "/admin/users/:id", "removePerson", "Remove a person and everything of theirs (owners only): {confirm, their address typed again}. Not yourself, the last owner, or someone under a retention hold.", Access::Admin, h_remove),
         r(Method::Get, "/admin/users/:id/devices", "listPersonDevices", "Where a person is signed in.", Access::Admin, h_devices),
         r(Method::Get, "/admin/groups", "listGroups", "The groups and how many people are in each.", Access::Admin, h_groups),
+        r(Method::Post, "/admin/groups", "makeGroup", "Make a group by hand: {name}.", Access::Admin, h_add_group),
+        r(Method::Post, "/admin/groups/:id/members", "changeGroupMembers", "People into and out of a group: {add: [user id], remove: [user id]}.", Access::Admin, h_group_members),
+        r(Method::Delete, "/admin/groups/:id", "removeGroup", "Remove a group; its people stay.", Access::Admin, h_remove_group),
         r(Method::Post, "/invitation/accept", "acceptInvitation", "Follow an invitation link: {token}. Signs in; next, add a sign-in method.", Access::Public, h_accept),
     ]
 }

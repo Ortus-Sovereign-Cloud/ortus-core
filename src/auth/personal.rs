@@ -73,11 +73,16 @@ async fn save(
 }
 
 fn shown(language: Option<&str>, prefs: &Map<String, Value>) -> Value {
-    json!({
+    let mut shown = json!({
         "language": language,
         "text_size": prefs.get("text_size").and_then(Value::as_i64).unwrap_or(100),
         "motion": prefs.get("motion").and_then(Value::as_str).unwrap_or("system"),
-    })
+    });
+    // One's own time zone, when one chose it.
+    if let Some(zone) = prefs.get("time_zone").and_then(Value::as_str) {
+        shown["time_zone"] = zone.into();
+    }
+    shown
 }
 
 async fn get_preferences(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
@@ -95,6 +100,18 @@ struct PreferencesChange {
     language: Option<Option<String>>,
     text_size: Option<i64>,
     motion: Option<String>,
+    /// An IANA time zone name ("Europe/Warsaw"); empty: the browser's.
+    time_zone: Option<String>,
+}
+
+/// A time zone name as IANA writes them (checked by shape; the browser
+/// checks it against its own list).
+fn zone_ok(name: &str) -> bool {
+    name.len() <= 64
+        && name.contains('/')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/_-+".contains(c))
 }
 
 /// A field that is there, even as null, is `Some`.
@@ -133,13 +150,56 @@ async fn set_preferences(request: &Request, ortus: &Arc<Instance>) -> Result<Res
         }
         prefs.insert("motion".into(), motion.into());
     }
+    if let Some(zone) = input.time_zone {
+        let zone = zone.trim();
+        if zone.is_empty() {
+            prefs.remove("time_zone");
+        } else if zone_ok(zone) {
+            prefs.insert("time_zone".into(), zone.into());
+        } else {
+            return Err(ApiError::bad_request("That is not a time zone."));
+        }
+    }
     save(store, &me.user.id, &prefs).await?;
     Ok(ok(&shown(language.as_deref(), &prefs)))
 }
 
 #[derive(Deserialize)]
 struct Profile {
-    name: String,
+    name: Option<String>,
+    /// What one does ("Project architect").
+    title: Option<String>,
+    phone: Option<String>,
+    /// Where one works from ("Kraków office").
+    place: Option<String>,
+}
+
+/// What colleagues see of a person besides their name: job title, phone,
+/// place and time zone (each empty when not given).
+#[derive(Clone, Debug, Default, serde::Serialize, PartialEq, Eq)]
+pub struct Card {
+    pub title: String,
+    pub phone: String,
+    pub place: String,
+    pub time_zone: String,
+}
+
+/// A person's card, from their own settings.
+pub async fn card(store: &dyn AsyncStore, user_id: &str) -> StoreResult<Card> {
+    let prefs = preferences(store, user_id).await?;
+    let text = |k: &str| {
+        prefs
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok(Card {
+        title: text("title"),
+        phone: text("phone"),
+        place: text("place"),
+        time_zone: text("time_zone"),
+    })
 }
 
 async fn set_profile(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
@@ -147,12 +207,60 @@ async fn set_profile(request: &Request, ortus: &Arc<Instance>) -> Result<Respons
         .await
         .ok_or_else(ApiError::sign_in)?;
     let input: Profile = body(request)?;
-    let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 200 {
-        return Err(ApiError::bad_request("A name is 1 to 200 characters."));
+    let store = ortus.store.as_ref();
+    let mut name = me.user.name.clone();
+    if let Some(given) = &input.name {
+        let given = given.trim();
+        if given.is_empty() || given.chars().count() > 200 {
+            return Err(ApiError::bad_request("A name is 1 to 200 characters."));
+        }
+        accounts::set(store, &me.user.id, Field::Name(given)).await?;
+        name = given.to_string();
     }
-    accounts::set(ortus.store.as_ref(), &me.user.id, Field::Name(name)).await?;
-    Ok(ok(&json!({ "name": name })))
+    let mut prefs = preferences(store, &me.user.id).await?;
+    for (key, value, most) in [
+        ("title", &input.title, 100),
+        ("phone", &input.phone, 40),
+        ("place", &input.place, 100),
+    ] {
+        if let Some(v) = value {
+            let v = v.trim();
+            if v.chars().count() > most || v.chars().any(char::is_control) {
+                return Err(ApiError::bad_request(format!(
+                    "The {key} is up to {most} characters."
+                )));
+            }
+            if v.is_empty() {
+                prefs.remove(key);
+            } else {
+                prefs.insert(key.into(), v.into());
+            }
+        }
+    }
+    save(store, &me.user.id, &prefs).await?;
+    let card = card(store, &me.user.id).await?;
+    Ok(ok(
+        &json!({ "name": name, "title": card.title, "phone": card.phone, "place": card.place, "time_zone": card.time_zone }),
+    ))
+}
+
+async fn get_profile(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
+    let me = super::current(request, ortus)
+        .await
+        .ok_or_else(ApiError::sign_in)?;
+    let card = card(ortus.store.as_ref(), &me.user.id).await?;
+    Ok(ok(
+        &json!({ "name": me.user.name, "title": card.title, "phone": card.phone, "place": card.place, "time_zone": card.time_zone }),
+    ))
+}
+
+fn h_get_profile(
+    request: Request,
+    _: PathParams,
+    _: ConnectionInfo,
+    ortus: Arc<Instance>,
+) -> BoxFuture<'static, Response> {
+    Box::pin(async move { answer(&request, get_profile(&request, &ortus).await) })
 }
 
 async fn my_sessions(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
@@ -328,8 +436,9 @@ pub fn routes() -> Vec<Route> {
     };
     vec![
         r(Method::Get, "/me/preferences", "getMyPreferences", "One's language (null: the browser's), text size (percent) and motion (system or reduce).", h_get_preferences),
-        r(Method::Put, "/me/preferences", "setMyPreferences", "Change any of {language, text_size, motion}.", h_set_preferences),
-        r(Method::Put, "/me/profile", "setMyProfile", "Change one's name: {name}.", h_set_profile),
+        r(Method::Put, "/me/preferences", "setMyPreferences", "Change any of {language, text_size, motion, time_zone}.", h_set_preferences),
+        r(Method::Get, "/me/profile", "getMyProfile", "One's name and what colleagues see beside it: {name, title, phone, place, time_zone}.", h_get_profile),
+        r(Method::Put, "/me/profile", "setMyProfile", "Change any of {name, title, phone, place} (empty clears).", h_set_profile),
         r(Method::Get, "/me/sessions", "listMySessions", "The devices one is signed in on, the current one marked.", h_sessions),
         r(Method::Delete, "/me/sessions/:id", "endMySession", "Sign one device out.", h_end_session),
         r(Method::Get, "/me/welcome", "getMyWelcome", "The first-day steps (secure sign-in, read the policies, meet the team), one's groups and people to meet.", h_welcome),

@@ -65,6 +65,85 @@ pub fn places(config: &crate::config::Config) -> (Value, Value) {
     (database, files)
 }
 
+/// The owner's first steps (Next UI first run, on Today): a passkey,
+/// people invited, a mail domain connected, old mail moved, the phone
+/// app; done ones carry what was done. Mail steps only with mail on.
+async fn first_steps(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
+    let me = crate::auth::current(request, ortus)
+        .await
+        .ok_or_else(ApiError::sign_in)?;
+    let store = ortus.store.as_ref();
+    let id = me.user.id.as_str();
+    let dismissed = setting(store, &format!("first_steps_dismissed:{id}"))
+        .await?
+        .is_some();
+    let passkeys = count(
+        store,
+        "SELECT COUNT(*) FROM core_credentials WHERE user_id = $1 AND kind = 'passkey'",
+        &[id.into()],
+    )
+    .await?;
+    let people = count(
+        store,
+        "SELECT COUNT(*) FROM core_users WHERE id <> $1",
+        &[id.into()],
+    )
+    .await?;
+    let phone = count(
+        store,
+        "SELECT COUNT(*) FROM core_phone_links WHERE user_id = $1 AND used_at IS NOT NULL",
+        &[id.into()],
+    )
+    .await?;
+    let mut steps = vec![
+        json!({"id": "passkey", "done": passkeys > 0, "count": passkeys}),
+        json!({"id": "people", "done": people > 0, "count": people}),
+    ];
+    if let Ok(mail) = ortus.service::<dyn crate::interfaces::MailDomains>().await {
+        let domains = mail.connected().await;
+        let checked = domains.iter().find(|(_, ok)| *ok).map(|(d, _)| d.clone());
+        steps.push(json!({"id": "domain", "done": checked.is_some(), "domain": checked.or_else(|| domains.first().map(|(d, _)| d.clone()))}));
+        steps.push(json!({"id": "mail", "done": mail.imported(id).await}));
+    }
+    steps.push(json!({"id": "phone", "done": phone > 0}));
+    let done = steps.iter().filter(|s| s["done"] == true).count();
+    Ok(ok(
+        &json!({"steps": steps, "done": done, "dismissed": dismissed}),
+    ))
+}
+
+/// The owner puts the first steps away (they stay under Admin).
+async fn dismiss(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
+    let me = crate::auth::current(request, ortus)
+        .await
+        .ok_or_else(ApiError::sign_in)?;
+    set_setting(
+        ortus.store.as_ref(),
+        &format!("first_steps_dismissed:{}", me.user.id),
+        &now_ms().to_string(),
+    )
+    .await?;
+    first_steps(request, ortus).await
+}
+
+fn h_first_steps(
+    request: Request,
+    _: PathParams,
+    _: ConnectionInfo,
+    ortus: Arc<Instance>,
+) -> BoxFuture<'static, Response> {
+    Box::pin(async move { answer(&request, first_steps(&request, &ortus).await) })
+}
+
+fn h_dismiss(
+    request: Request,
+    _: PathParams,
+    _: ConnectionInfo,
+    ortus: Arc<Instance>,
+) -> BoxFuture<'static, Response> {
+    Box::pin(async move { answer(&request, dismiss(&request, &ortus).await) })
+}
+
 async fn overview(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
     let me = crate::auth::current(request, ortus)
         .await
@@ -192,6 +271,8 @@ fn any_object() -> Value {
 
 pub fn routes() -> Vec<Route> {
     vec![
+        Route { method: Method::Get, path: "/me/first-steps", id: "getFirstSteps", tag: "admin", summary: "The owner's first steps on Today: passkey, people, mail domain and old mail (with mail on), the phone app; each done or not, and whether they were put away.", access: Access::Owner, response: any_object, handler: h_first_steps },
+        Route { method: Method::Post, path: "/me/first-steps/dismiss", id: "dismissFirstSteps", tag: "admin", summary: "The owner puts the first steps away.", access: Access::Owner, response: any_object, handler: h_dismiss },
         Route { method: Method::Get, path: "/admin/overview", id: "getAdminOverview", tag: "admin", summary: "The steps to go live (done, next, later) and the installation's facts: where it runs, version, where data lives, what it calls out to.", access: Access::Admin, response: any_object, handler: h_overview },
         Route { method: Method::Post, path: "/admin/overview/data-confirmed", id: "confirmDataPlace", tag: "admin", summary: "The owner confirms where data lives.", access: Access::Owner, response: any_object, handler: h_confirm },
     ]

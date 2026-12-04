@@ -473,6 +473,130 @@
         "tags": [
           "people"
         ]
+      },
+      "post": {
+        "description": "For administrators and owners.",
+        "operationId": "makeGroup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Make a group by hand: {name}.",
+        "tags": [
+          "people"
+        ]
+      }
+    },
+    "/api/v1/admin/groups/:id": {
+      "delete": {
+        "description": "For administrators and owners.",
+        "operationId": "removeGroup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Remove a group; its people stay.",
+        "tags": [
+          "people"
+        ]
+      }
+    },
+    "/api/v1/admin/groups/:id/members": {
+      "post": {
+        "description": "For administrators and owners.",
+        "operationId": "changeGroupMembers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "People into and out of a group: {add: [user id], remove: [user id]}.",
+        "tags": [
+          "people"
+        ]
       }
     },
     "/api/v1/admin/holds": {
@@ -2705,6 +2829,90 @@
         ]
       }
     },
+    "/api/v1/me/first-steps": {
+      "get": {
+        "description": "For owners.",
+        "operationId": "getFirstSteps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The owner's first steps on Today: passkey, people, mail domain and old mail (with mail on), the phone app; each done or not, and whether they were put away.",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/me/first-steps/dismiss": {
+      "post": {
+        "description": "For owners.",
+        "operationId": "dismissFirstSteps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The owner puts the first steps away.",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/me/passkeys": {
       "post": {
         "description": "For anyone signed in.",
@@ -3203,13 +3411,53 @@
             "session": []
           }
         ],
-        "summary": "Change any of {language, text_size, motion}.",
+        "summary": "Change any of {language, text_size, motion, time_zone}.",
         "tags": [
           "me"
         ]
       }
     },
     "/api/v1/me/profile": {
+      "get": {
+        "description": "For anyone signed in.",
+        "operationId": "getMyProfile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One's name and what colleagues see beside it: {name, title, phone, place, time_zone}.",
+        "tags": [
+          "me"
+        ]
+      },
       "put": {
         "description": "For anyone signed in.",
         "operationId": "setMyProfile",
@@ -3245,7 +3493,7 @@
             "session": []
           }
         ],
-        "summary": "Change one's name: {name}.",
+        "summary": "Change any of {name, title, phone, place} (empty clears).",
         "tags": [
           "me"
         ]

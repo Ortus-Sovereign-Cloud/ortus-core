@@ -1,7 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { LocalizeController } from "@lit-material/core/localize.js";
-import { today, type InstalledApp, type Me, type Today, type TodayItem } from "../api.js";
+import { call, today, type InstalledApp, type Me, type Today, type TodayItem } from "../api.js";
+import "./ortus-phone-link.js";
 import { appName, t } from "../i18n.js";
 import en, { type MessageKey } from "../locales/en.js";
 
@@ -169,6 +170,91 @@ export class OrtusToday extends LitElement {
     .recent {
       margin-block-start: 16px;
     }
+    .steps {
+      margin-block: 16px;
+    }
+    .steps-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 12px;
+    }
+    .steps-head h2 {
+      margin: 0;
+    }
+    .steps-head span {
+      font-size: 13px;
+      color: var(--ortus-text-2);
+    }
+    .put-away {
+      margin-inline-start: auto;
+      padding: 6px 10px;
+      border: 0;
+      border-radius: 8px;
+      background: none;
+      color: var(--ortus-text-2);
+      font: 500 13px var(--ortus-font);
+      cursor: pointer;
+    }
+    .meter {
+      display: flex;
+      gap: 4px;
+      block-size: 8px;
+      margin-block: 12px;
+    }
+    .meter span {
+      flex: 1;
+      border-radius: 4px;
+      background: #262a36;
+    }
+    .meter span.on {
+      background: var(--ortus-lime);
+    }
+    .steps ol {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 4px;
+    }
+    .steps li {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding-block: 10px;
+      padding-inline: 4px;
+    }
+    .tick {
+      inline-size: 24px;
+      block-size: 24px;
+      flex: none;
+      border-radius: 50%;
+      border: 2px solid var(--ortus-line-input);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      box-sizing: border-box;
+    }
+    .steps li.done .tick {
+      border-color: transparent;
+      background: var(--ortus-lime);
+      color: var(--ortus-bg);
+    }
+    .step-go {
+      display: inline-flex;
+      align-items: center;
+      block-size: 40px;
+      padding-inline: 14px;
+      border-radius: 10px;
+      border: 1px solid var(--ortus-line-input);
+      background: transparent;
+      color: var(--ortus-text);
+      font: 500 14px var(--ortus-font);
+      text-decoration: none;
+      cursor: pointer;
+      flex: none;
+    }
     .tiles {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -251,6 +337,8 @@ export class OrtusToday extends LitElement {
   private readonly localize = new LocalizeController(this);
   @property({ attribute: false }) me: Me | undefined;
   @property({ attribute: false }) apps: InstalledApp[] = [];
+  /** The owner's first steps, while they are not put away. */
+  @state() private steps: { steps: { id: string; done: boolean; count?: number; domain?: string | null }[]; done: number; dismissed: boolean } | undefined;
   /** What `GET /today` answered; null when it failed. */
   @state() private feed: Today | null | undefined;
   /** The apps whose card is loaded (or tried). */
@@ -271,11 +359,62 @@ export class OrtusToday extends LitElement {
   }
 
   private async load(): Promise<void> {
+    if (this.me?.role === "owner" && !this.steps?.dismissed) {
+      this.steps = await call<NonNullable<OrtusToday["steps"]>>("GET", "/me/first-steps").catch(() => this.steps);
+    }
     try {
       this.feed = await today();
     } catch {
       this.feed = null;
     }
+  }
+
+  private async putAway(): Promise<void> {
+    this.steps = await call<NonNullable<OrtusToday["steps"]>>("POST", "/me/first-steps/dismiss").catch(() => this.steps);
+  }
+
+  /** The owner's first steps, as on the First run board. */
+  private renderSteps() {
+    const s = this.steps;
+    if (!s || s.dismissed || s.done >= s.steps.length) return nothing;
+    const action = (id: string) =>
+      id === "passkey"
+        ? html`<a class="step-go" href="/settings/security">${t(this.localize, "first.passkey.go")}</a>`
+        : id === "people"
+          ? html`<a class="step-go" href="/admin/users">${t(this.localize, "first.people.go")}</a>`
+          : id === "domain"
+            ? html`<a class="step-go" href="/admin/domains">${t(this.localize, "first.domain.go")}</a>`
+            : id === "mail"
+              ? html`<a class="step-go" href="/admin/migrations">${t(this.localize, "first.mail.go")}</a>`
+              : html`<button class="step-go" @click=${() => void this.renderRoot.querySelector("ortus-phone-link")?.open()}>${t(this.localize, "first.phone.go")}</button>`;
+    const detail = (step: { id: string; done: boolean; count?: number; domain?: string | null }) =>
+      step.done
+        ? step.id === "people"
+          ? t(this.localize, "first.people.done", { count: step.count ?? 0 })
+          : step.id === "passkey"
+            ? t(this.localize, "first.passkey.done", { count: step.count ?? 1 })
+            : step.id === "domain" && step.domain
+              ? t(this.localize, "first.domain.done", { domain: step.domain })
+              : t(this.localize, "first.done")
+        : t(this.localize, `first.${step.id}.what` as MessageKey);
+    return html`<section class="panel steps" aria-labelledby="setup">
+      <div class="steps-head">
+        <h2 id="setup">${t(this.localize, "first.title")}</h2>
+        <span>${t(this.localize, "first.count", { done: s.done, count: s.steps.length })}</span>
+        <button class="put-away" @click=${() => void this.putAway()}>${t(this.localize, "first.putAway")}</button>
+      </div>
+      <div class="meter" role="img" aria-label=${t(this.localize, "first.count", { done: s.done, count: s.steps.length })}>${s.steps.map((step) => html`<span class=${step.done ? "on" : ""}></span>`)}</div>
+      <ol>
+        ${s.steps.map(
+          (step) => html`<li class=${step.done ? "done" : ""}>
+            <span class="tick" aria-hidden="true">${step.done ? "✓" : ""}</span>
+            <span class="text"><strong>${t(this.localize, `first.${step.id}.title` as MessageKey)}</strong><small>${detail(step)}</small></span>
+            ${step.done ? nothing : action(step.id)}
+          </li>`,
+        )}
+      </ol>
+      <ortus-phone-link></ortus-phone-link>
+    </section>`;
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
@@ -387,6 +526,7 @@ export class OrtusToday extends LitElement {
         : feed === null
           ? html`<p class="summary" role="alert">${t(this.localize, "today.loadFailed")}</p>`
           : html`<p class="summary">${this.summary(feed)}</p>
+              ${this.renderSteps()}
               <div class="grid">
                 <section class="panel" aria-labelledby="needs">
                   <h2 id="needs">${t(this.localize, "today.needs")}</h2>
