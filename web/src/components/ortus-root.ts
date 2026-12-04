@@ -26,7 +26,7 @@ type View =
   | { kind: "accept" }
   | { kind: "relay" }
   | { kind: "web-ticket" }
-  | { kind: "hosted-signup" }
+  | { kind: "hosted-signup"; find: boolean }
   | { kind: "public"; element: HTMLElement }
   | { kind: "failed" };
 
@@ -45,10 +45,11 @@ export class OrtusRoot extends LitElement {
 
   private async decide(): Promise<void> {
     // The front of hosted Ortus (app.<domain>): signing up for a workspace.
-    if (location.hostname.startsWith("app.") && location.pathname !== "/terms") {
+    // Its /?find is "Find your workspace"; terms and privacy are its own.
+    if (location.hostname.startsWith("app.") && location.pathname !== "/terms" && location.pathname !== "/privacy") {
       const front = await hostedAbout().catch(() => undefined);
       if (front) {
-        this.view = { kind: "hosted-signup" };
+        this.view = { kind: "hosted-signup", find: new URLSearchParams(location.search).has("find") };
         return;
       }
     }
@@ -151,7 +152,7 @@ export class OrtusRoot extends LitElement {
       case "web-ticket":
         return html`<ortus-web-ticket></ortus-web-ticket>`;
       case "hosted-signup":
-        return html`<ortus-hosted-signup></ortus-hosted-signup>`;
+        return html`<ortus-hosted-signup mode=${this.view.find ? "find" : "signup"}></ortus-hosted-signup>`;
       case "website":
         return html`<ortus-website
           .signupOpen=${this.view.signupOpen}

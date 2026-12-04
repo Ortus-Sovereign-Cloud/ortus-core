@@ -41,36 +41,31 @@ export class OrtusAdmin extends LitElement {
   static override styles = css`
     :host {
       display: flex;
-      flex-direction: column;
       min-block-size: 100%;
     }
-    header {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      block-size: 52px;
-      padding-inline: 24px;
-      border-block-end: 1px solid var(--ortus-line);
-    }
-    header strong {
-      font-size: 16px;
-    }
-    .body {
-      display: flex;
-      flex: 1;
-      min-block-size: 0;
-    }
     nav {
-      flex: 0 0 212px;
-      padding: 24px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      flex: 0 0 230px;
+      padding: 28px 12px;
       box-sizing: border-box;
+      border-inline-end: 1px solid var(--ortus-line);
+    }
+    nav .label {
+      padding: 0 12px 12px;
+      color: var(--ortus-text-3);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
     }
     nav a {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      min-block-size: 40px;
+      min-block-size: 44px;
       padding-inline: 12px;
+      box-sizing: border-box;
       border-radius: 10px;
       color: var(--ortus-text-2);
       font-size: 15px;
@@ -81,7 +76,7 @@ export class OrtusAdmin extends LitElement {
       color: var(--ortus-text);
     }
     nav a[aria-current="page"] {
-      background: var(--ortus-hover);
+      background: var(--ortus-current);
       color: var(--ortus-text);
       font-weight: 600;
     }
@@ -97,15 +92,20 @@ export class OrtusAdmin extends LitElement {
       min-inline-size: 0;
     }
     @media (max-width: 720px) {
-      .body {
+      :host {
         flex-direction: column;
       }
       nav {
         flex: none;
-        display: flex;
+        flex-direction: row;
         gap: 4px;
         overflow-x: auto;
         padding: 8px;
+        border-inline-end: 0;
+        border-block-end: 1px solid var(--ortus-line);
+      }
+      nav .label {
+        display: none;
       }
       nav a {
         white-space: nowrap;
@@ -185,11 +185,8 @@ export class OrtusAdmin extends LitElement {
       return html`<p role="alert" class="forbidden">${t(this.localize, "admin.forbidden")}</p>`;
     }
     return html`
-      <header>
-        <strong>${t(this.localize, "admin.title")}</strong>
-      </header>
-      <div class="body">
-        <nav aria-label=${t(this.localize, "admin.title")}>
+        <nav aria-labelledby="admin-label">
+          <span class="label" id="admin-label">${t(this.localize, "admin.title")}</span>
           ${SECTIONS.map(
             (s) => html`<a href=${s.path} aria-current=${path === s.path ? "page" : nothing}>${t(this.localize, s.label)}</a>`,
           )}
@@ -204,7 +201,6 @@ export class OrtusAdmin extends LitElement {
           )}
         </nav>
         <div class="content">${this.section(path)}</div>
-      </div>
     `;
   }
 }

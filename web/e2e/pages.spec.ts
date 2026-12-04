@@ -22,7 +22,9 @@ test.describe("someone not signed in", () => {
       await page.addInitScript((code) => localStorage.setItem("ortus.locale", code), locale.code);
       await page.goto("/mail");
       await expect(page).toHaveURL(/\/sign-in$/);
-      await expect(page.getByRole("heading", { level: 1, name: catalog["signIn.title"] as string })).toBeVisible();
+      // "Sign in to <organisation>" in the language.
+      const title = (catalog["signIn.titleTo"] as string).replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace("{name}", ".+");
+      await expect(page.getByRole("heading", { level: 1, name: new RegExp(`^${title}$`) })).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("dir", locale.dir);
     });
 

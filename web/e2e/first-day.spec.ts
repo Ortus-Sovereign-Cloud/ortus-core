@@ -137,11 +137,12 @@ test.describe("with a test mail server", () => {
     await marek.reload();
     await expect(marek.locator("html")).toHaveAttribute("data-text-size", "125");
 
-    await marek.getByLabel(en["people.name"], { exact: true }).fill("Marek A. Nowak");
-    await marek.getByRole("button", { name: en["settings.saveName"] }).click();
+    const profile = marek.getByRole("region", { name: en["settings.profile"] });
+    await profile.getByLabel(en["people.name"], { exact: true }).fill("Marek A. Nowak");
+    await profile.getByRole("button", { name: en["settings.saveProfile"] }).click();
     await expect(marek.getByRole("status")).toHaveText(en["settings.saved"]);
 
-    await expect(marek.getByText(en["settings.thisDevice"])).toBeVisible();
+    await expect(marek.getByText(en["settings.thisDevice"], { exact: true })).toBeVisible();
     await marek.locator("ortus-settings").getByLabel(en["settings.language"], { exact: true }).selectOption("pl");
     await expect(marek.locator("html")).toHaveAttribute("lang", "pl");
     await expect(marek.getByRole("heading", { name: pl["settings.title"] as string })).toBeVisible();
@@ -168,7 +169,7 @@ test.describe("with a test mail server", () => {
     await expect(iryna.getByRole("heading", { name: en["welcome.secure.title"] })).toBeVisible();
     await iryna.screenshot({ path: "test-results/welcome.png" });
     await iryna.goto("/settings");
-    await expect(iryna.getByText(en["settings.thisDevice"])).toBeVisible();
+    await expect(iryna.getByText(en["settings.thisDevice"], { exact: true })).toBeVisible();
     await iryna.screenshot({ path: "test-results/settings.png" });
   });
 });

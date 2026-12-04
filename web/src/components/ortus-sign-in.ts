@@ -7,7 +7,7 @@ import { t } from "../i18n.js";
 import { safeReturn } from "../safe-return.js";
 import type { MessageKey } from "../locales/en.js";
 import { passkeysAvailable, signInWithPasskey } from "../passkeys.js";
-import { MARK, controls, page } from "../ui.js";
+import { MARK, controls } from "../ui.js";
 
 type Step = "password" | "code" | "recovery";
 
@@ -28,46 +28,152 @@ const EXTERNAL: Record<string, MessageKey> = {
   cancelled: "signIn.externalCancelled",
 };
 
-/** Signing in: address and password, then the one-time code; or a recovery code. */
+/**
+ * Signing in, titled with the organisation and its address: this
+ * computer's passkey (the browser offers a phone nearby too), or the
+ * address and password, then the one-time code; or a recovery code.
+ */
 @customElement("ortus-sign-in")
 export class OrtusSignIn extends LitElement {
   static override styles = [
-    page,
     controls,
-    // Extra links under the main button.
     css`
-      .other {
+      :host {
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        align-items: center;
+        gap: 24px;
+        min-block-size: 100vh;
+        padding: 64px 16px;
+        box-sizing: border-box;
+        background: var(--ortus-bg);
+        color: var(--ortus-text);
+      }
+      header {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        text-align: center;
+      }
+      .mark svg {
+        display: block;
+        inline-size: 44px;
+        block-size: 44px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        overflow-wrap: anywhere;
+      }
+      .address {
+        color: var(--ortus-text-3);
+        font-size: 14px;
+        overflow-wrap: anywhere;
+      }
+      .tiles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        inline-size: 100%;
+        max-inline-size: 760px;
+      }
+      .tile {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        flex: 1 1 300px;
+        min-inline-size: 0;
+        padding: 28px;
+        box-sizing: border-box;
+        border-radius: 20px;
+        border: 1px solid var(--ortus-line);
+        background: var(--ortus-surface);
+      }
+      .tile h2 {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 600;
+      }
+      .tile p {
+        margin: 0;
+        color: var(--ortus-text-2);
+        font-size: 14px;
+        line-height: 1.5;
+      }
+      .tile .go {
+        margin-block-start: auto;
+        block-size: 52px;
+        border-radius: 12px;
+        font-size: 16px;
+      }
+      .tile form label:first-child {
+        margin-block-start: 0;
+      }
+      .tile form .button {
+        inline-size: 100%;
+        block-size: 44px;
         margin-block-start: 16px;
+      }
+      .tile .error {
+        margin: 0;
+      }
+      .more {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        inline-size: 100%;
+        max-inline-size: 760px;
       }
       .providers {
         display: flex;
-        flex-direction: column;
+        flex-wrap: wrap;
+        justify-content: center;
         gap: 8px;
-        margin-block-start: 16px;
+        inline-size: 100%;
       }
       .providers .button {
-        inline-size: 100%;
-        box-sizing: border-box;
+        block-size: 44px;
       }
-      .or {
-        margin-block: 20px 0;
-        color: var(--ortus-text-3);
-        font-size: 13px;
-        text-align: center;
+      .error.top {
+        inline-size: 100%;
+        max-inline-size: 760px;
+        box-sizing: border-box;
+        margin: 0;
       }
       .link {
-        align-self: flex-start;
-        text-decoration: none;
-        padding: 6px 0;
+        display: inline-flex;
+        align-items: center;
+        min-block-size: 44px;
+        padding: 0 4px;
         border: 0;
         background: none;
         color: var(--ortus-accent);
         font: inherit;
         font-size: 14px;
+        text-decoration: none;
         cursor: pointer;
+      }
+      .link:focus-visible {
+        outline: 2px solid var(--ortus-accent);
+        outline-offset: 2px;
+      }
+      @media (max-width: 720px) {
+        /* Phones: every control a finger's size. */
+        .button,
+        select,
+        input:not([type="checkbox"]):not([type="radio"]) {
+          min-block-size: 44px;
+        }
+        :host {
+          padding: 32px 16px;
+        }
+        .tile {
+          padding: 20px;
+        }
       }
     `,
   ];
@@ -79,11 +185,21 @@ export class OrtusSignIn extends LitElement {
   @state() private busy = false;
   @state() private signupOpen = false;
   @state() private providers: Provider[] = [];
+  /** The organisation's name, for the title. */
+  @state() private organisation = "";
+  /** A workspace of hosted Ortus: "Find your workspace" is on its front. */
+  @state() private hosted = false;
   private ticket = "";
 
   override connectedCallback(): void {
     super.connectedCallback();
-    void site().then((s) => (this.signupOpen = s.signup_open)).catch(() => undefined);
+    void site()
+      .then((s) => {
+        this.signupOpen = s.signup_open;
+        this.organisation = s.name ?? "";
+        this.hosted = s.hosted ?? false;
+      })
+      .catch(() => undefined);
     void signInProviders()
       .then((p) => {
         this.providers = p.providers;
@@ -172,19 +288,53 @@ export class OrtusSignIn extends LitElement {
     }
   }
 
+  /** The hosted front's "Find your workspace": app.<domain>/?find. */
+  private findHref(): string {
+    const domain = location.host.slice(location.host.indexOf(".") + 1);
+    return `${location.protocol}//app.${domain}/?find`;
+  }
+
+  /** The password, its code, or a recovery code: the second tile. */
+  private formTile() {
+    const step = this.step;
+    const heading: MessageKey = step === "recovery" ? "signIn.recoveryCode" : "signIn.passwordTile";
+    const lead: MessageKey = step === "code" ? "signIn.codeLead" : step === "recovery" ? "signIn.recoveryLead" : "signIn.lead";
+    return html`<section class="tile">
+      <h2 id="form-title">${t(this.localize, heading)}</h2>
+      <p>${t(this.localize, lead)}</p>
+      <form @submit=${this.submit}>
+        ${this.fields()}
+        <button class="button ${step === "password" && passkeysAvailable() ? "" : "primary"}" ?disabled=${this.busy}>
+          ${t(this.localize, step === "code" ? "signIn.confirm" : "signIn.submit")}
+        </button>
+      </form>
+    </section>`;
+  }
+
   override render() {
-    const lead: MessageKey = this.step === "code" ? "signIn.codeLead" : this.step === "recovery" ? "signIn.recoveryLead" : "signIn.lead";
+    const passkey = this.step === "password" && passkeysAvailable();
+    const form = this.step !== "password" || this.passwordAllowed;
     return html`
-      <main class="card">
+      <header>
         <span class="mark">${unsafeSVG(MARK)}</span>
-        <h1>${t(this.localize, "signIn.title")}</h1>
-        <p class="lead">${t(this.localize, lead)}</p>
-        ${this.step === "password" && passkeysAvailable()
-          ? html`<div class="actions">
-                <button class="button primary" ?disabled=${this.busy} @click=${this.passkey}>${t(this.localize, "signIn.withPasskey")}</button>
-              </div>
-              ${this.passwordAllowed ? html`<p class="or">${t(this.localize, "signIn.or")}</p>` : nothing}`
+        <h1>${this.organisation ? t(this.localize, "signIn.titleTo", { name: this.organisation }) : t(this.localize, "signIn.title")}</h1>
+        <span class="address">${location.host}</span>
+      </header>
+      ${this.error ? html`<p class="error top" role="alert">${t(this.localize, this.error)}</p>` : nothing}
+      <main class="tiles">
+        ${passkey
+          ? html`<section class="tile">
+              <h2 id="passkey-title">${t(this.localize, "signIn.thisComputer")}</h2>
+              <p>${t(this.localize, "signIn.passkeyLead")}</p>
+              <button class="button primary go" ?disabled=${this.busy} @click=${this.passkey}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="m11 12 9-9M17 6l3 3M15 8l2 2"></path></svg>
+                ${t(this.localize, "signIn.withPasskey")}
+              </button>
+            </section>`
           : nothing}
+        ${form ? this.formTile() : nothing}
+      </main>
+      <div class="more">
         ${this.step === "password" && this.providers.length
           ? html`<div class="providers">
               ${this.providers.map((p) => {
@@ -194,20 +344,12 @@ export class OrtusSignIn extends LitElement {
               })}
             </div>`
           : nothing}
-        <form @submit=${this.submit} ?hidden=${this.step === "password" && !this.passwordAllowed}>
-          ${this.fields()}
-          ${this.error ? html`<p class="error" role="alert">${t(this.localize, this.error)}</p>` : nothing}
-          <div class="actions">
-            <button class="button ${this.step === "password" && passkeysAvailable() ? "" : "primary"}" ?disabled=${this.busy}>${t(this.localize, this.step === "code" ? "signIn.confirm" : "signIn.submit")}</button>
-          </div>
-        </form>
-        <div class="other">
-          ${this.step === "recovery" || this.step === "code"
-            ? html`<button class="link" @click=${() => this.show("password")}>${t(this.localize, "signIn.withPassword")}</button>`
-            : html`<button class="link" @click=${() => this.show("recovery")}>${t(this.localize, "signIn.withRecovery")}</button>`}
-          ${this.signupOpen ? html`<a class="link" href="/sign-up">${t(this.localize, "signIn.createAccount")}</a>` : nothing}
-        </div>
-      </main>
+        ${this.step === "recovery" || this.step === "code"
+          ? html`<button class="link" @click=${() => this.show("password")}>${t(this.localize, this.passwordAllowed ? "signIn.withPassword" : "signIn.back")}</button>`
+          : html`<button class="link" @click=${() => this.show("recovery")}>${t(this.localize, "signIn.withRecovery")}</button>`}
+        ${this.signupOpen ? html`<a class="link" href="/sign-up">${t(this.localize, "signIn.createAccount")}</a>` : nothing}
+        ${this.hosted ? html`<a class="link" href=${this.findHref()}>${t(this.localize, "signIn.findWorkspace")}</a>` : nothing}
+      </div>
     `;
   }
 }

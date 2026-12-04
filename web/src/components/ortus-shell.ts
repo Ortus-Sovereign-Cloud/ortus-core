@@ -726,13 +726,11 @@ export class OrtusShell extends LitElement {
 
   private screen() {
     const path = location.pathname;
-    if (path === "/settings/security") {
-      return html`<ortus-security></ortus-security>`;
-    }
     if (path === "/search") {
       return html`<ortus-search-page></ortus-search-page>`;
     }
-    if (path === "/settings") {
+    // One settings page; /settings/security opens it at Sign-in.
+    if (path === "/settings" || path === "/settings/security") {
       return html`<ortus-settings .me=${this.me}></ortus-settings>`;
     }
     if (path === "/welcome") {

@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 import { LocalizeController } from "@lit-material/core/localize.js";
-import { ApiError, call, type Me } from "../api.js";
+import { ApiError, call, site, type Me } from "../api.js";
 import { t } from "../i18n.js";
 import type { MessageKey } from "../locales/en.js";
 import { controls } from "../ui.js";
@@ -54,6 +54,14 @@ interface Device {
   last_seen_at: number;
 }
 
+interface Group {
+  id: string;
+  name: string;
+  members: number;
+}
+
+type Bulk = "group" | "role" | "reset" | "suspend";
+
 const GB = 1024 * 1024 * 1024;
 
 
@@ -65,135 +73,208 @@ export class OrtusAdminUsers extends LitElement {
     css`
       :host {
         display: flex;
-        gap: 24px;
-        padding: 32px 24px;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 20px;
+        padding: 28px 32px 40px;
         box-sizing: border-box;
       }
       .main {
-        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        flex: 999 1 560px;
         min-inline-size: 0;
       }
       .head {
         display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
         flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
       }
       h1 {
-        margin: 0 0 4px;
-        font-size: 28px;
+        margin: 0;
+        font-size: 30px;
         font-weight: 600;
+        letter-spacing: -0.02em;
       }
       .sub {
         margin: 0;
-        color: var(--ortus-text-2);
-        font-size: 15px;
+        color: var(--ortus-text-3);
+        font-size: 14px;
       }
       .actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
+        margin-inline-start: auto;
       }
+      .actions .button,
       .actions label.button {
+        block-size: 44px;
         margin: 0;
         color: var(--ortus-text);
-        font-size: 15px;
+        font-size: 14px;
+      }
+      .actions .button.primary {
+        color: var(--ortus-bg);
       }
       .filters {
         display: flex;
         gap: 8px;
-        margin-block: 24px 16px;
         flex-wrap: wrap;
       }
       /* The filter box grows; the photo switch keeps its own size. */
       .filters > input {
         flex: 1;
-        min-inline-size: 200px;
+        min-inline-size: min(200px, 100%);
+      }
+      .chip {
+        block-size: 44px;
+        font-size: 14px;
+        font-weight: 500;
       }
       .chip[aria-pressed="true"] {
         border-color: var(--ortus-accent);
         color: var(--ortus-accent);
       }
-      table {
-        inline-size: 100%;
-        border-collapse: separate;
-        border-spacing: 0;
+      /* The bulk bar: glass, staying in view while the list scrolls. */
+      .bulk {
+        position: sticky;
+        inset-block-start: 8px;
+        z-index: 2;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border-radius: 12px;
+        border: 1px solid var(--ortus-glass-line);
+        background: var(--ortus-glass-strong, var(--ortus-glass));
+        box-shadow: var(--ortus-glass-shadow);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+      }
+      .bulk strong {
+        font-size: 14px;
+        margin-inline-end: 4px;
+      }
+      .bulk .button {
+        block-size: 40px;
+        padding-inline: 12px;
+        border-radius: 8px;
+        font-size: 14px;
+        font-weight: 500;
+      }
+      .bulk .clear {
+        margin-inline-start: auto;
+      }
+      .results {
+        margin: 0;
+        padding: 12px 16px;
+        border-radius: 12px;
+        border: 1px solid var(--ortus-line);
+        background: var(--ortus-surface);
+        font-size: 14px;
+      }
+      .results ul {
+        margin: 6px 0 0;
+        padding-inline-start: 20px;
+        color: var(--ortus-red);
+      }
+      .table {
+        overflow-x: auto;
         border: 1px solid var(--ortus-line);
         border-radius: 16px;
-        overflow: hidden;
         background: var(--ortus-surface);
       }
+      table {
+        inline-size: 100%;
+        min-inline-size: 760px;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
       th {
-        padding: 14px 16px;
+        padding: 12px 14px;
         color: var(--ortus-text-3);
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 500;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
         text-align: start;
-        border-block-end: 1px solid var(--ortus-line);
       }
       td {
-        padding: 12px 16px;
-        border-block-end: 1px solid var(--ortus-line);
-        font-size: 15px;
+        padding: 10px 14px;
+        border-block-start: 1px solid var(--ortus-line);
       }
-      tr:last-child td {
-        border-block-end: 0;
+      th.pick,
+      td.pick {
+        inline-size: 44px;
+        padding-block: 0;
+        padding-inline: 4px;
+      }
+      .pick label {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        inline-size: 44px;
+        block-size: 44px;
+        margin: 0;
+        cursor: pointer;
       }
       tbody tr {
         cursor: pointer;
       }
       tbody tr:hover,
-      tbody tr[aria-selected="true"] {
-        background: var(--ortus-hover);
+      tbody tr[aria-selected="true"],
+      tbody tr.picked {
+        background: var(--ortus-current);
+      }
+      tbody tr:focus-visible {
+        outline: 2px solid var(--ortus-accent);
+        outline-offset: -2px;
       }
       .person {
         display: flex;
         align-items: center;
         gap: 12px;
       }
-      .avatar {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex: none;
-        inline-size: 40px;
-        block-size: 40px;
-        border-radius: 10px;
-        background: var(--ortus-hover);
-        color: var(--ortus-accent);
-        font-size: 13px;
-        font-weight: 600;
-      }
-      .person small {
+      .person strong {
         display: block;
+        font-weight: 500;
+      }
+      .person small,
+      td small {
         color: var(--ortus-text-3);
         font-size: 13px;
       }
-      .badge {
-        display: inline-block;
-        padding: 2px 8px;
-        border-radius: 6px;
-        font-size: 13px;
+      .key,
+      .app {
+        color: var(--ortus-lime);
       }
-      .badge.key,
-      .badge.app {
-        background: rgba(79, 209, 197, 0.14);
-        color: var(--ortus-teal);
-      }
-      .badge.off {
-        background: rgba(255, 122, 110, 0.14);
-        color: var(--ortus-red);
+      .off {
+        color: var(--ortus-orange);
       }
       .muted {
         color: var(--ortus-text-3);
         font-size: 14px;
       }
+      .footnote {
+        margin: 0;
+        color: var(--ortus-text-3);
+        font-size: 13px;
+      }
+      .side {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        flex: 1 1 260px;
+        min-inline-size: 0;
+      }
       aside {
-        flex: 0 0 300px;
-        align-self: flex-start;
-        padding: 24px;
-        border-radius: 18px;
+        padding: 18px;
+        border-radius: 16px;
         border: 1px solid var(--ortus-line);
         background: var(--ortus-surface);
       }
@@ -211,12 +292,84 @@ export class OrtusAdminUsers extends LitElement {
         inline-size: 100%;
         margin-block-start: 8px;
       }
+      .groups {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .groups h2 {
+        margin: 0 0 4px;
+        color: var(--ortus-text-3);
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      .group {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-block-size: 44px;
+        padding: 0 8px;
+        margin-inline: -8px;
+        border: 0;
+        border-radius: 8px;
+        background: none;
+        color: var(--ortus-text);
+        font: inherit;
+        font-size: 15px;
+        text-align: start;
+        cursor: pointer;
+      }
+      .group:hover {
+        background: var(--ortus-hover);
+      }
+      .group:focus-visible {
+        outline: 2px solid var(--ortus-accent);
+        outline-offset: 2px;
+      }
+      .group span:last-child {
+        color: var(--ortus-text-3);
+      }
+      .groups .button {
+        block-size: 44px;
+        margin-block-start: 6px;
+      }
+      .members {
+        margin: 8px 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      .members li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-block-size: 44px;
+        border-block-end: 1px solid var(--ortus-line);
+      }
+      .members small {
+        display: block;
+        color: var(--ortus-text-3);
+        font-size: 13px;
+      }
+      .add-member {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .add-member select {
+        flex: 1;
+        min-inline-size: 0;
+      }
       .danger {
         border-color: rgba(255, 122, 110, 0.6);
         color: var(--ortus-red);
       }
       dialog {
         inline-size: min(440px, calc(100vw - 32px));
+        box-sizing: border-box;
         padding: 24px;
         border-radius: 18px;
         border: 1px solid var(--ortus-line-strong);
@@ -243,12 +396,13 @@ export class OrtusAdminUsers extends LitElement {
       }
       .row {
         display: flex;
+        flex-wrap: wrap;
         gap: 8px;
         justify-content: flex-end;
         margin-block-start: 20px;
       }
       .status {
-        margin-block: 12px 0;
+        margin-block: 0;
         color: var(--ortus-teal);
         font-size: 14px;
       }
@@ -256,6 +410,8 @@ export class OrtusAdminUsers extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 8px;
+        min-block-size: 44px;
+        margin: 0;
         color: var(--ortus-text-2);
         font-size: 14px;
       }
@@ -289,25 +445,29 @@ export class OrtusAdminUsers extends LitElement {
         block-size: auto;
         border-radius: 12px;
       }
-      @media (max-width: 1100px) {
-        :host {
-          flex-direction: column;
-        }
-        aside {
-          flex: none;
-          align-self: stretch;
-        }
-        .storage,
-        .active {
-          display: none;
-        }
+      .sr {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
       }
-      /* A phone: the table scrolls sideways inside its card instead of
-         being cut off. */
       @media (max-width: 720px) {
-        table {
-          display: block;
-          overflow-x: auto;
+        /* Phones: every control a finger's size. */
+        .button,
+        select,
+        input:not([type="checkbox"]):not([type="radio"]) {
+          min-block-size: 44px;
+        }
+        :host {
+          padding: 20px 16px 32px;
+        }
+        h1 {
+          font-size: 24px;
+        }
+        .actions {
+          margin-inline-start: 0;
         }
       }
     `,
@@ -334,10 +494,27 @@ export class OrtusAdminUsers extends LitElement {
   @state() private imported: Invited[] = [];
   /** Whether people may upload their own photo. */
   @state() private photos: { uploads_allowed: boolean } | undefined;
+  /** The people ticked for a bulk action, by id. */
+  @state() private picked = new Set<string>();
+  /** The bulk action whose dialog is open. */
+  @state() private bulk: Bulk | undefined;
+  @state() private bulkBusy = false;
+  /** What the last bulk action did, and for whom it did not. */
+  @state() private results: { done: number; total: number; failed: { name: string; reason: MessageKey }[] } | undefined;
+  @state() private groupList: Group[] = [];
+  /** Everyone, unfiltered: the members of each group come from it. */
+  @state() private everyone: Person[] = [];
+  /** The group whose people are open in its dialog. */
+  @state() private openGroup: Group | undefined;
+  @state() private groupMessage: { key: MessageKey; error: boolean } | undefined;
+  @state() private deletingGroup = false;
+  /** Hosted Ortus seen by an owner: the plan each person's seat is on. */
+  @state() private seats: { plan: MessageKey; used: number; of: number | null } | undefined;
 
   override connectedCallback(): void {
     super.connectedCallback();
     void this.load().then(() => this.inviteFromLink());
+    void this.loadSeats();
   }
 
   /** `?invite=owner` (from the overview's "Add a second owner") opens the invitation. */
@@ -369,6 +546,34 @@ export class OrtusAdminUsers extends LitElement {
     this.ourDomains = (domains?.domains ?? []).map((d) => d.domain.toLowerCase());
     if (!this.photos) this.photos = await call<{ uploads_allowed: boolean }>("GET", "/me/photo").catch(() => undefined);
     if (this.selected) this.selected = listing.users.find((u) => u.id === this.selected!.id) ?? this.selected;
+    // Ticks stay only on people still shown.
+    const shown = new Set(listing.users.map((u) => u.id));
+    if ([...this.picked].some((id) => !shown.has(id))) this.picked = new Set([...this.picked].filter((id) => shown.has(id)));
+    void this.loadGroups();
+  }
+
+  /** The groups with their counts, and everyone (for the groups' members). */
+  private async loadGroups(): Promise<void> {
+    const [groups, all] = await Promise.all([
+      call<{ groups: Group[] }>("GET", "/admin/groups").catch(() => undefined),
+      this.query || this.filter ? call<Listing>("GET", "/admin/users").catch(() => undefined) : Promise.resolve(this.listing),
+    ]);
+    if (groups) this.groupList = groups.groups;
+    if (all) this.everyone = all.users;
+    if (this.openGroup) this.openGroup = this.groupList.find((g) => g.id === this.openGroup!.id);
+  }
+
+  /** In hosted Ortus, an owner sees the seats: used of bought, and the plan. */
+  private async loadSeats(): Promise<void> {
+    const about = await site().catch(() => undefined);
+    if (!about?.hosted || this.me?.role !== "owner") return;
+    const billing = await call<{ plan: string; unlimited: boolean; seats: number | null; seats_used: number }>("GET", "/workspace/billing").catch(() => undefined);
+    if (!billing) return;
+    this.seats = {
+      plan: billing.unlimited ? "console.unlimited" : billing.plan === "team" ? "console.team" : "console.free",
+      used: billing.seats_used,
+      of: billing.seats,
+    };
   }
 
   private async select(person: Person): Promise<void> {
@@ -379,31 +584,33 @@ export class OrtusAdminUsers extends LitElement {
   /** Runs `work`; says `done`, or what `work` answers (nothing: the dialog says it). */
   private async act(work: () => Promise<unknown>, done: MessageKey): Promise<void> {
     this.message = undefined;
+    this.results = undefined;
     try {
       const said = await work();
       const key = typeof said === "string" ? (said as MessageKey) : said === null ? undefined : done;
       this.message = key ? { key, error: false } : undefined;
       await this.load();
     } catch (error) {
-      const code = error instanceof ApiError ? error.code : "";
-      this.message = {
-        key:
-          code === "seats_full"
-            ? "people.seatsFull"
-            : code === "last_owner"
-            ? "people.lastOwner"
-            : code === "on_hold"
-              ? "people.onHold"
-            : code === "conflict"
-              ? "people.exists"
-              : code === "forbidden"
-                ? "people.forbidden"
-                : code === "bad_request"
-                  ? "people.badAddress"
-                  : "people.failed",
-        error: true,
-      };
+      this.message = { key: this.reason(error), error: true };
     }
+  }
+
+  /** What a refusal says to the administrator. */
+  private reason(error: unknown): MessageKey {
+    const code = error instanceof ApiError ? error.code : "";
+    return code === "seats_full"
+      ? "people.seatsFull"
+      : code === "last_owner"
+        ? "people.lastOwner"
+        : code === "on_hold"
+          ? "people.onHold"
+          : code === "conflict"
+            ? "people.exists"
+            : code === "forbidden"
+              ? "people.forbidden"
+              : code === "bad_request"
+                ? "people.badAddress"
+                : "people.failed";
   }
 
   /** Whether an address is a mailbox here (one of our mail domains). */
@@ -496,6 +703,7 @@ export class OrtusAdminUsers extends LitElement {
     const text = await file.text();
     input.value = "";
     this.message = undefined;
+    this.results = undefined;
     try {
       const result = await call<{ added: string[]; invited?: Invited[]; failed: { line: number }[] }>("POST", "/admin/users/import", text);
       this.imported = result.invited ?? [];
@@ -518,6 +726,7 @@ export class OrtusAdminUsers extends LitElement {
 
   private async syncDirectory(): Promise<void> {
     this.message = undefined;
+    this.results = undefined;
     try {
       const result = await call<{ created: number; updated: number; groups: number; seats_full?: boolean }>("POST", "/admin/directory/sync");
       this.message = result.seats_full
@@ -534,8 +743,265 @@ export class OrtusAdminUsers extends LitElement {
   }
 
   private secondFactor(person: Person) {
-    const key: MessageKey = person.sign_in === "key" ? "people.key" : person.sign_in === "app" ? "people.app" : "people.off";
-    return html`<span class="badge ${person.sign_in}">${t(this.localize, key)}</span>`;
+    const key: MessageKey = person.sign_in === "key" ? "people.passkey" : person.sign_in === "app" ? "people.authenticator" : "people.notSetUp";
+    return html`<span class=${person.sign_in}>${t(this.localize, key)}</span>`;
+  }
+
+  /** Ticks or unticks a person for a bulk action. */
+  private pick(person: Person, on: boolean): void {
+    const picked = new Set(this.picked);
+    if (on) picked.add(person.id);
+    else picked.delete(person.id);
+    this.picked = picked;
+  }
+
+  private pickAll(on: boolean): void {
+    this.picked = on ? new Set(this.listing?.users.map((u) => u.id) ?? []) : new Set();
+  }
+
+  private openBulk(bulk: Bulk): void {
+    this.bulk = bulk;
+    this.results = undefined;
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLDialogElement>("#bulk")?.showModal());
+  }
+
+  private closeBulk(): void {
+    this.renderRoot.querySelector<HTMLDialogElement>("#bulk")?.close();
+  }
+
+  /**
+   * A bulk action, person by person with each one's own endpoint: what
+   * one person's refusal says is listed afterwards, the rest go on.
+   */
+  private async runBulk(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const bulk = this.bulk;
+    if (!bulk || !this.listing) return;
+    const data = new FormData(event.target as HTMLFormElement);
+    const people = this.listing.users.filter((u) => this.picked.has(u.id));
+    const group = String(data.get("group") ?? "");
+    const newRole = String(data.get("role") ?? "member");
+    this.bulkBusy = true;
+    const failed: { name: string; reason: MessageKey }[] = [];
+    const links: Invited[] = [];
+    let done = 0;
+    for (const person of people) {
+      // Not oneself: suspending or resetting would sign the administrator out.
+      if ((bulk === "suspend" || bulk === "reset") && person.id === this.me?.id) {
+        failed.push({ name: person.name, reason: "people.notYourself" });
+        continue;
+      }
+      try {
+        if (bulk === "group") {
+          await call("POST", `/admin/groups/${encodeURIComponent(group)}/members`, { add: [person.id] });
+        } else if (bulk === "role") {
+          await call("PATCH", `/admin/users/${person.id}`, { role: newRole });
+        } else if (bulk === "suspend") {
+          await call("PATCH", `/admin/users/${person.id}`, { state: "suspended" });
+        } else {
+          const sent = await call<Sent>("POST", `/admin/users/${person.id}/reset`);
+          links.push({ ...sent, email: person.email, name: person.name });
+        }
+        done += 1;
+      } catch (error) {
+        failed.push({ name: person.name, reason: this.reason(error) });
+      }
+    }
+    this.bulkBusy = false;
+    this.closeBulk();
+    this.picked = new Set();
+    this.message = undefined;
+    // New links to hand out (the letters went where mail goes).
+    if (links.length) this.imported = links;
+    this.results = { done, total: people.length, failed };
+    await this.load();
+  }
+
+  private bulkDialog() {
+    const count = this.picked.size;
+    const bulk = this.bulk;
+    const title: MessageKey =
+      bulk === "group" ? "people.addToGroupTitle" : bulk === "role" ? "people.changeRoleTitle" : bulk === "reset" ? "people.resetTitle" : "people.suspendTitle";
+    return html`<dialog id="bulk" aria-labelledby="bulk-title" @close=${() => (this.bulk = undefined)}>
+      ${bulk
+        ? html`<form @submit=${this.runBulk}>
+            <h2 id="bulk-title">${t(this.localize, title, { count })}</h2>
+            ${bulk === "group"
+              ? this.groupList.length
+                ? html`<label for="bulk-group">${t(this.localize, "people.group")}</label>
+                    <select id="bulk-group" name="group">
+                      ${this.groupList.map((g) => html`<option value=${g.id}>${g.name}</option>`)}
+                    </select>`
+                : html`<p class="hint">${t(this.localize, "people.noGroups")}</p>`
+              : bulk === "role"
+                ? html`<label for="bulk-role">${t(this.localize, "people.role")}</label>
+                    <select id="bulk-role" name="role">
+                      <option value="member">${t(this.localize, "people.member")}</option>
+                      <option value="admin">${t(this.localize, "people.admin")}</option>
+                      ${this.me?.role === "owner" ? html`<option value="owner">${t(this.localize, "people.owner")}</option>` : nothing}
+                    </select>`
+                : html`<p>${t(this.localize, bulk === "reset" ? "people.resetLead" : "people.suspendLead")}</p>`}
+            <div class="row">
+              <button type="button" class="button" @click=${this.closeBulk}>${t(this.localize, "people.cancel")}</button>
+              <button
+                class="button ${bulk === "suspend" ? "danger" : "primary"}"
+                ?disabled=${this.bulkBusy || (bulk === "group" && !this.groupList.length)}
+              >
+                ${t(this.localize, bulk === "group" ? "people.addToGroup" : bulk === "role" ? "people.changeRole" : bulk === "reset" ? "people.resetBulk" : "people.suspend")}
+              </button>
+            </div>
+          </form>`
+        : nothing}
+    </dialog>`;
+  }
+
+  /** The members of a group: everyone whose groups name it. */
+  private membersOf(group: Group): Person[] {
+    return this.everyone.filter((p) => p.groups.includes(group.name));
+  }
+
+  private showGroup(group: Group): void {
+    this.openGroup = group;
+    this.groupMessage = undefined;
+    this.deletingGroup = false;
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLDialogElement>("#group")?.showModal());
+  }
+
+  private async changeMembers(group: Group, change: { add?: string[]; remove?: string[] }): Promise<void> {
+    this.groupMessage = undefined;
+    try {
+      const answer = await call<{ groups: Group[] }>("POST", `/admin/groups/${encodeURIComponent(group.id)}/members`, change);
+      this.groupList = answer.groups;
+      this.openGroup = answer.groups.find((g) => g.id === group.id);
+      await this.load();
+    } catch (error) {
+      this.groupMessage = { key: this.reason(error), error: true };
+    }
+  }
+
+  private async makeGroup(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const form = event.target as HTMLFormElement;
+    const name = String(new FormData(form).get("name") ?? "").trim();
+    this.groupMessage = undefined;
+    try {
+      const answer = await call<{ groups: Group[] }>("POST", "/admin/groups", { name });
+      this.groupList = answer.groups;
+      form.reset();
+      this.renderRoot.querySelector<HTMLDialogElement>("#new-group")?.close();
+      this.results = undefined;
+      this.message = { key: "people.groupMade", error: false };
+      await this.load();
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : "";
+      this.groupMessage = { key: code === "conflict" ? "people.groupExists" : this.reason(error), error: true };
+    }
+  }
+
+  private async deleteGroup(group: Group): Promise<void> {
+    try {
+      await call("DELETE", `/admin/groups/${encodeURIComponent(group.id)}`);
+      this.renderRoot.querySelector<HTMLDialogElement>("#group")?.close();
+      this.results = undefined;
+      this.message = { key: "people.groupDeleted", error: false };
+      await this.load();
+    } catch (error) {
+      this.groupMessage = { key: this.reason(error), error: true };
+    }
+  }
+
+  private groupsPanel() {
+    return html`<aside class="groups" aria-labelledby="groups-title">
+      <h2 id="groups-title">${t(this.localize, "people.groupsTitle")}</h2>
+      ${this.groupList.length
+        ? this.groupList.map(
+            (g) => html`<button
+              class="group"
+              aria-label=${t(this.localize, "people.groupCount", { name: g.name, count: g.members })}
+              @click=${() => this.showGroup(g)}
+            >
+              <span>${g.name}</span><span>${g.members}</span>
+            </button>`,
+          )
+        : html`<p class="muted">${t(this.localize, "people.noGroupsYet")}</p>`}
+      <button
+        class="button"
+        @click=${() => {
+          this.groupMessage = undefined;
+          this.renderRoot.querySelector<HTMLDialogElement>("#new-group")?.showModal();
+        }}
+      >
+        ${t(this.localize, "people.newGroup")}
+      </button>
+    </aside>`;
+  }
+
+  private groupDialogs() {
+    const group = this.openGroup;
+    const members = group ? this.membersOf(group) : [];
+    const others = group ? this.everyone.filter((p) => !p.groups.includes(group.name)) : [];
+    const said = this.groupMessage
+      ? html`<p class=${this.groupMessage.error ? "error" : "status"} role=${this.groupMessage.error ? "alert" : "status"}>${t(this.localize, this.groupMessage.key)}</p>`
+      : nothing;
+    return html`<dialog id="new-group" aria-labelledby="new-group-title">
+        <form @submit=${this.makeGroup}>
+          <h2 id="new-group-title">${t(this.localize, "people.newGroup")}</h2>
+          <label for="group-name">${t(this.localize, "people.groupName")}</label>
+          <input id="group-name" name="name" required maxlength="100" autocomplete="off" />
+          ${said}
+          <div class="row">
+            <button type="button" class="button" @click=${() => this.renderRoot.querySelector<HTMLDialogElement>("#new-group")?.close()}>${t(this.localize, "people.cancel")}</button>
+            <button class="button primary">${t(this.localize, "people.makeGroup")}</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="group" aria-labelledby="group-title" @close=${() => (this.openGroup = undefined)}>
+        ${group
+          ? html`<h2 id="group-title">${group.name}</h2>
+              <p class="muted">${t(this.localize, "people.count", { count: members.length })}</p>
+              ${members.length
+                ? html`<ul class="members">
+                    ${members.map(
+                      (p) => html`<li>
+                        <span>${p.name}<small>${p.email}</small></span>
+                        <button
+                          class="button"
+                          aria-label=${t(this.localize, "people.removeFrom", { name: p.name, group: group.name })}
+                          @click=${() => this.changeMembers(group, { remove: [p.id] })}
+                        >
+                          ${t(this.localize, "settings.remove")}
+                        </button>
+                      </li>`,
+                    )}
+                  </ul>`
+                : html`<p class="hint">${t(this.localize, "people.noMembers")}</p>`}
+              ${others.length
+                ? html`<label for="group-add">${t(this.localize, "people.addPerson")}</label>
+                    <div class="add-member">
+                      <select id="group-add">
+                        ${others.map((p) => html`<option value=${p.id}>${p.name} · ${p.email}</option>`)}
+                      </select>
+                      <button
+                        class="button"
+                        @click=${() => {
+                          const id = this.renderRoot.querySelector<HTMLSelectElement>("#group-add")?.value;
+                          if (id) void this.changeMembers(group, { add: [id] });
+                        }}
+                      >
+                        ${t(this.localize, "people.add")}
+                      </button>
+                    </div>`
+                : nothing}
+              ${said}
+              <div class="row">
+                ${this.deletingGroup
+                  ? html`<span class="hint">${t(this.localize, "people.deleteGroupConfirm", { group: group.name })}</span>
+                      <button class="button danger" @click=${() => this.deleteGroup(group)}>${t(this.localize, "people.deleteGroupYes")}</button>`
+                  : html`<button class="button danger" @click=${() => (this.deletingGroup = true)}>${t(this.localize, "people.deleteGroup")}</button>`}
+                <button class="button primary" @click=${() => this.renderRoot.querySelector<HTMLDialogElement>("#group")?.close()}>${t(this.localize, "people.done")}</button>
+              </div>`
+          : nothing}
+      </dialog>`;
   }
 
   private ago(ms: number | null): string {
@@ -562,6 +1028,8 @@ export class OrtusAdminUsers extends LitElement {
             (r) => html`<option value=${r} ?selected=${person.role === r} ?disabled=${r === "owner" && this.me?.role !== "owner"}>${t(this.localize, `people.${r}` as MessageKey)}</option>`,
           )}
         </select>
+        <h3>${t(this.localize, "people.storage")}</h3>
+        <p class="muted">${person.quota_bytes ? `${(person.used_bytes / GB).toFixed(1)} / ${Math.round(person.quota_bytes / GB)} GB` : `${(person.used_bytes / GB).toFixed(1)} GB`}</p>
         <h3>${t(this.localize, "people.quota")}</h3>
         <select
           aria-label=${t(this.localize, "people.quota")}
@@ -643,13 +1111,17 @@ export class OrtusAdminUsers extends LitElement {
   override render() {
     const l = this.listing;
     if (!l) return nothing;
+    const count = this.picked.size;
+    const all = l.users.length > 0 && l.users.every((u) => this.picked.has(u.id));
     return html`
-      <div class="main">
+      <section class="main" aria-labelledby="people-title">
         <div class="head">
-          <div>
-            <h1>${t(this.localize, "admin.users")}</h1>
-            <p class="sub">${t(this.localize, "people.count", { count: l.total })} · ${t(this.localize, "people.groups", { count: l.groups })}</p>
-          </div>
+          <h1 id="people-title">${t(this.localize, "admin.users")}</h1>
+          <span class="sub">
+            ${this.seats
+              ? t(this.localize, "people.seatsUsed", { used: this.seats.used, of: this.seats.of ?? "∞" })
+              : html`${t(this.localize, "people.count", { count: l.total })} · ${t(this.localize, "people.groups", { count: l.groups })}`}
+          </span>
           <div class="actions">
             ${this.directory?.connected
               ? html`<button class="button" @click=${this.syncDirectory}>${t(this.localize, "people.syncDirectory")}</button>`
@@ -663,6 +1135,17 @@ export class OrtusAdminUsers extends LitElement {
         </div>
         ${this.message
           ? html`<p class=${this.message.error ? "error" : "status"} role=${this.message.error ? "alert" : "status"}>${t(this.localize, this.message.key, this.message.args)}</p>`
+          : nothing}
+        ${this.results
+          ? html`<div class="results" role="status">
+              ${t(this.localize, "people.bulkDone", { done: this.results.done, total: this.results.total })}
+              ${this.results.failed.length
+                ? html`<span>${t(this.localize, "people.bulkFailed")}</span>
+                    <ul>
+                      ${this.results.failed.map((f) => html`<li>${f.name}: ${t(this.localize, f.reason)}</li>`)}
+                    </ul>`
+                : nothing}
+            </div>`
           : nothing}
         ${this.imported.length
           ? html`<p><button class="button" @click=${this.downloadLinks}>${t(this.localize, "people.downloadLinks")}</button></p>`
@@ -702,35 +1185,84 @@ export class OrtusAdminUsers extends LitElement {
               </label>`
             : nothing}
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>${t(this.localize, "people.person")}</th>
-              <th>${t(this.localize, "people.role")}</th>
-              <th class="storage">${t(this.localize, "people.storage")}</th>
-              <th>${t(this.localize, "people.signIn")}</th>
-              <th class="active">${t(this.localize, "people.lastActive")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${l.users.map(
-              (p) => html`<tr aria-selected=${this.selected?.id === p.id ? "true" : "false"} tabindex="0" @click=${() => this.select(p)} @keydown=${(e: KeyboardEvent) => e.key === "Enter" && this.select(p)}>
-                <td>
-                  <div class="person">
-                    <ortus-avatar size="32" radius="9" .name=${p.name} .user=${p.id}></ortus-avatar>
-                    <div>${p.name}${p.id === this.me?.id ? html` (${t(this.localize, "people.you")})` : nothing}<small>${p.email}</small></div>
-                  </div>
-                </td>
-                <td>${t(this.localize, `people.${p.role}` as MessageKey)}${p.state !== "active" ? html`<small class="muted"> · ${t(this.localize, `people.state.${p.state}` as MessageKey)}</small>` : nothing}</td>
-                <td class="storage muted">${p.quota_bytes ? `${(p.used_bytes / GB).toFixed(1)} / ${Math.round(p.quota_bytes / GB)} GB` : `${(p.used_bytes / GB).toFixed(1)} GB`}</td>
-                <td>${this.secondFactor(p)}</td>
-                <td class="active muted">${p.state === "invited" ? t(this.localize, "people.never") : this.ago(p.last_active)}</td>
-              </tr>`,
-            )}
-          </tbody>
-        </table>
+        ${count
+          ? html`<div class="bulk" role="region" aria-label=${t(this.localize, "people.selected", { count })}>
+              <strong>${t(this.localize, "people.selected", { count })}</strong>
+              <button class="button" @click=${() => this.openBulk("group")}>${t(this.localize, "people.addToGroup")}</button>
+              <button class="button" @click=${() => this.openBulk("role")}>${t(this.localize, "people.changeRole")}</button>
+              <button class="button" @click=${() => this.openBulk("reset")}>${t(this.localize, "people.resetBulk")}</button>
+              <button class="button danger" @click=${() => this.openBulk("suspend")}>${t(this.localize, "people.suspend")}</button>
+              <button class="button clear" @click=${() => this.pickAll(false)}>${t(this.localize, "people.clearSelection")}</button>
+            </div>`
+          : nothing}
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" class="pick">
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label=${t(this.localize, "people.selectAll")}
+                      .checked=${all}
+                      .indeterminate=${count > 0 && !all}
+                      @change=${(e: Event) => this.pickAll((e.target as HTMLInputElement).checked)}
+                    />
+                  </label>
+                </th>
+                <th scope="col">${t(this.localize, "people.name")}</th>
+                <th scope="col">${t(this.localize, "people.role")}</th>
+                <th scope="col">${t(this.localize, "people.twoStep")}</th>
+                <th scope="col">${t(this.localize, "people.lastActive")}</th>
+                ${this.seats ? html`<th scope="col">${t(this.localize, "people.seat")}</th>` : nothing}
+              </tr>
+            </thead>
+            <tbody>
+              ${l.users.map(
+                (p) => html`<tr
+                  class=${this.picked.has(p.id) ? "picked" : ""}
+                  aria-selected=${this.selected?.id === p.id ? "true" : "false"}
+                  tabindex="0"
+                  @click=${() => this.select(p)}
+                  @keydown=${(e: KeyboardEvent) => e.key === "Enter" && e.target === e.currentTarget && this.select(p)}
+                >
+                  <td class="pick" @click=${(e: Event) => e.stopPropagation()}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        aria-label=${t(this.localize, "people.select", { name: p.name })}
+                        .checked=${this.picked.has(p.id)}
+                        @change=${(e: Event) => this.pick(p, (e.target as HTMLInputElement).checked)}
+                      />
+                    </label>
+                  </td>
+                  <td>
+                    <div class="person">
+                      <ortus-avatar size="32" radius="9" .name=${p.name} .user=${p.id}></ortus-avatar>
+                      <div><strong>${p.name}${p.id === this.me?.id ? html` (${t(this.localize, "people.you")})` : nothing}</strong><small>${p.email}</small></div>
+                    </div>
+                  </td>
+                  <td>${t(this.localize, `people.${p.role}` as MessageKey)}${p.state !== "active" ? html`<small> · ${t(this.localize, `people.state.${p.state}` as MessageKey)}</small>` : nothing}</td>
+                  <td>${this.secondFactor(p)}</td>
+                  <td class="muted">${p.state === "invited" ? t(this.localize, "people.never") : this.ago(p.last_active)}</td>
+                  ${this.seats
+                    ? html`<td class=${p.state === "active" || p.state === "invited" ? "" : "muted"}>
+                        ${p.state === "active" || p.state === "invited" ? t(this.localize, this.seats.plan) : t(this.localize, "people.noSeat")}
+                      </td>`
+                    : nothing}
+                </tr>`,
+              )}
+            </tbody>
+          </table>
+        </div>
+        <p class="footnote">${t(this.localize, "people.footnote")}</p>
+      </section>
+      <div class="side">
+        ${this.selected ? this.panel(this.selected) : nothing}
+        ${this.groupsPanel()}
       </div>
-      ${this.selected ? this.panel(this.selected) : nothing}
+      ${this.bulkDialog()}
+      ${this.groupDialogs()}
       <dialog id="directory" aria-labelledby="directory-title">
         <form @submit=${this.connectDirectory}>
           <h2 id="directory-title">${t(this.localize, "people.connectDirectory")}</h2>

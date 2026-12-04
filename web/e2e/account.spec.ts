@@ -59,6 +59,7 @@ test("dropdowns show one chevron with room, mirrored right to left", async ({ pa
   });
   expect(style).toEqual({ appearance: "none", image: true, end: "34px" });
   // The three dropdowns, for a look.
+  await page.locator("ortus-settings select#motion").scrollIntoViewIfNeeded();
   const first = (await page.locator("ortus-settings select#lang").boundingBox())!;
   const last = (await page.locator("ortus-settings select#motion").boundingBox())!;
   await page.screenshot({ path: "test-results/screens/settings-dropdowns.png", clip: { x: first.x - 260, y: first.y - 16, width: first.width + 280, height: last.y + last.height - first.y + 32 } });
@@ -74,7 +75,7 @@ test("a person signs in on their phone from the web with a one-time code", async
     options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
   });
   await iryna.goto("/settings/security");
-  await iryna.getByLabel(en["security.passkeyName"]).fill("Laptop");
+  await iryna.locator("ortus-security").getByLabel(en["security.passkeyName"]).fill("Laptop");
   await iryna.getByRole("button", { name: en["security.addPasskey"] }).click();
   await expect(iryna.getByText(en["security.passkeyAdded"])).toBeVisible();
   await iryna.goto("/");
