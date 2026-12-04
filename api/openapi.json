@@ -4998,6 +4998,48 @@
           "accounts"
         ]
       }
+    },
+    "/api/v1/today": {
+      "get": {
+        "description": "For anyone signed in.",
+        "operationId": "getToday",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What needs the signed-in person across apps (needs: kind, title, detail, at, due, path, count), what comes next (next: title, start, end, path, call, people, place) and what they had open lately (recent).",
+        "tags": [
+          "today"
+        ]
+      }
     }
   }
 }

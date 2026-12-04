@@ -1,34 +1,213 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { LocalizeController } from "@lit-material/core/localize.js";
-import type { InstalledApp, Me } from "../api.js";
-import { t } from "../i18n.js";
-import type { MessageKey } from "../locales/en.js";
+import { today, type InstalledApp, type Me, type Today, type TodayItem } from "../api.js";
+import { appName, t } from "../i18n.js";
+import en, { type MessageKey } from "../locales/en.js";
 
 /**
- * The start page: a greeting and, from each installed app, a card of what
- * needs the person today. An app gives its card as the element
- * ortus-<app>-today in its own /assets/apps/<app>/today.js; an app
- * without one has no card, and core knows nothing of what is in them.
+ * The start page (Next UI, Today board): a greeting and a line on what
+ * waits; "Needs you", one list across apps (`GET /today`, which each app
+ * answers for itself); "Next", what comes up with its call; and "Picked
+ * up where you left off". An app may also give a card of its own as the
+ * element ortus-<app>-today in /assets/apps/<app>/today.js: those follow
+ * under "From your apps".
  */
 @customElement("ortus-today")
 export class OrtusToday extends LitElement {
   static override styles = css`
     :host {
       display: block;
-      padding: 40px 32px 56px;
+      padding-block: 28px 56px;
+      padding-inline: 20px;
       box-sizing: border-box;
       max-inline-size: 1240px;
     }
     h1 {
       margin: 0;
-      font-size: 28px;
+      font-size: 30px;
       font-weight: 600;
+      letter-spacing: -0.02em;
     }
-    .date {
-      margin: 6px 0 28px;
+    .summary {
+      margin-block: 6px 24px;
       color: var(--ortus-text-2);
       font-size: 15px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    section.panel {
+      background: var(--ortus-surface);
+      border: 1px solid var(--ortus-line);
+      border-radius: 16px;
+      padding: 20px;
+      min-inline-size: 0;
+    }
+    h2 {
+      margin-block: 0 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ortus-text-3);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .need {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding-block: 14px;
+      padding-inline: 12px;
+      border-radius: 12px;
+      color: inherit;
+      text-decoration: none;
+    }
+    .need + .need {
+      border-block-start: 1px solid var(--ortus-line);
+    }
+    .need:hover {
+      background: var(--ortus-hover);
+    }
+    .dot {
+      inline-size: 10px;
+      block-size: 10px;
+      flex: none;
+      border-radius: 50%;
+      background: var(--ortus-accent);
+    }
+    .dot.approval,
+    .dot.review {
+      background: var(--ortus-orange);
+    }
+    .dot.mention,
+    .dot.room {
+      background: var(--ortus-teal);
+    }
+    .dot.comments,
+    .dot.document,
+    .dot.task {
+      background: var(--ortus-lime);
+    }
+    .text {
+      flex: 1;
+      min-inline-size: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .text strong {
+      font-size: 15px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .text small,
+    .when {
+      font-size: 13px;
+      color: var(--ortus-text-3);
+    }
+    .when.soon {
+      color: var(--ortus-orange);
+    }
+    .first {
+      border-radius: 14px;
+      padding: 16px;
+      background: var(--ortus-accent-soft);
+      border: 1px solid rgba(142, 162, 255, 0.3);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-block-end: 12px;
+    }
+    .first .time {
+      font-size: 13px;
+      color: #a9b8ff;
+    }
+    .first strong {
+      font-size: 16px;
+    }
+    .plain {
+      color: inherit;
+      text-decoration: none;
+    }
+    .first small {
+      font-size: 13px;
+      color: var(--ortus-text-2);
+    }
+    .join {
+      align-self: flex-start;
+      margin-block-start: 10px;
+      display: inline-flex;
+      align-items: center;
+      block-size: 40px;
+      padding-inline: 14px;
+      border-radius: 10px;
+      background: var(--ortus-accent);
+      color: var(--ortus-bg);
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .later {
+      display: flex;
+      gap: 12px;
+      padding-block: 10px;
+      padding-inline: 4px;
+      color: inherit;
+      text-decoration: none;
+      font-size: 14px;
+    }
+    .later span:first-child {
+      color: var(--ortus-text-3);
+      inline-size: 48px;
+      flex: none;
+    }
+    .recent {
+      margin-block-start: 16px;
+    }
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .tile {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 16px;
+      border-radius: 14px;
+      background: var(--ortus-surface);
+      border: 1px solid var(--ortus-line);
+      color: inherit;
+      text-decoration: none;
+      min-inline-size: 0;
+    }
+    .tile:hover {
+      background: var(--ortus-hover);
+    }
+    .tile .kind {
+      font-size: 12px;
+      color: var(--ortus-text-3);
+    }
+    .tile strong {
+      font-size: 15px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tile small {
+      font-size: 13px;
+      color: var(--ortus-text-3);
+    }
+    .none {
+      margin: 0;
+      color: var(--ortus-text-2);
+      font-size: 14px;
     }
     .cards {
       display: grid;
@@ -40,25 +219,31 @@ export class OrtusToday extends LitElement {
       display: block;
       min-inline-size: 0;
     }
-    .empty {
-      padding: 28px;
-      border-radius: 18px;
-      border: 1px solid var(--ortus-line);
-      background: var(--ortus-surface);
-      color: var(--ortus-text-2);
+    .from {
+      margin-block-start: 24px;
     }
-    .empty a,
-    .all {
-      color: var(--ortus-accent);
+    a:focus-visible {
+      outline: 2px solid var(--ortus-accent);
+      outline-offset: 2px;
     }
     .all {
       display: inline-block;
       margin-block-start: 24px;
       font-size: 14px;
+      color: var(--ortus-accent);
     }
-    @media (max-width: 700px) {
+    @media (max-width: 900px) {
+      .grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+    @media (max-width: 720px) {
       :host {
-        padding: 24px 16px 40px;
+        padding-block: 20px 32px;
+        padding-inline: 16px;
+      }
+      h1 {
+        font-size: 24px;
       }
     }
   `;
@@ -66,9 +251,32 @@ export class OrtusToday extends LitElement {
   private readonly localize = new LocalizeController(this);
   @property({ attribute: false }) me: Me | undefined;
   @property({ attribute: false }) apps: InstalledApp[] = [];
+  /** What `GET /today` answered; null when it failed. */
+  @state() private feed: Today | null | undefined;
   /** The apps whose card is loaded (or tried). */
   @state() private ready = false;
   private tried = new Set<string>();
+  private timer: number | undefined;
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    void this.load();
+    // Due times and what is next move on: look again every minute.
+    this.timer = window.setInterval(() => void this.load(), 60_000);
+  }
+
+  override disconnectedCallback(): void {
+    window.clearInterval(this.timer);
+    super.disconnectedCallback();
+  }
+
+  private async load(): Promise<void> {
+    try {
+      this.feed = await today();
+    } catch {
+      this.feed = null;
+    }
+  }
 
   override willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("apps")) void this.loadCards();
@@ -97,9 +305,53 @@ export class OrtusToday extends LitElement {
   /** Cards are made once and kept, so each keeps its own state. */
   private cards = new Map<string, unknown>();
 
+  private time(ms: number): string {
+    return new Intl.DateTimeFormat(this.localize.lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+  }
+
+  /** "in 1 h" for what is due within a day; else the time, or the day. */
+  private when(item: TodayItem): { text: string; soon: boolean } {
+    const now = Date.now();
+    const relative = new Intl.RelativeTimeFormat(this.localize.lang, { numeric: "auto", style: "short" });
+    if (item.due !== undefined && item.due - now < 24 * 3_600_000) {
+      const minutes = Math.round((item.due - now) / 60_000);
+      const text = Math.abs(minutes) < 60 ? relative.format(minutes, "minute") : relative.format(Math.round(minutes / 60), "hour");
+      return { text, soon: true };
+    }
+    return { text: this.day(item.at), soon: false };
+  }
+
+  /** The time for today, "yesterday", else the date. */
+  private day(ms: number): string {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    if (ms >= start.getTime()) return this.time(ms);
+    if (ms >= start.getTime() - 86_400_000) {
+      const word = new Intl.RelativeTimeFormat(this.localize.lang, { numeric: "auto" }).format(-1, "day");
+      return word.charAt(0).toLocaleUpperCase(this.localize.lang) + word.slice(1);
+    }
+    return new Intl.DateTimeFormat(this.localize.lang, { day: "numeric", month: "short" }).format(new Date(ms));
+  }
+
+  private kind(item: TodayItem, app?: string): string {
+    const key = `today.kind.${item.kind}` as MessageKey;
+    return key in en ? t(this.localize, key) : app ? appName(this.localize, app) : item.kind;
+  }
+
+  private summary(feed: Today): string {
+    const count = feed.needs.length;
+    if (!count) return t(this.localize, "today.empty");
+    const first = feed.next[0];
+    const end = new Date();
+    end.setHours(23, 59, 59, 999);
+    return first && first.start > Date.now() && first.start <= end.getTime()
+      ? t(this.localize, "today.summaryBefore", { count, title: first.title, time: this.time(first.start) })
+      : t(this.localize, "today.summary", { count });
+  }
+
   override render() {
     const first = (this.me?.name ?? "").split(/\s+/)[0] ?? "";
-    const date = new Intl.DateTimeFormat(this.localize.lang, { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+    const feed = this.feed;
     const shown = this.ready
       ? this.apps
           .map((app) => {
@@ -110,12 +362,60 @@ export class OrtusToday extends LitElement {
       : [];
     return html`
       <h1>${t(this.localize, this.greeting(), { name: first })}</h1>
-      <p class="date">${date}</p>
-      ${!this.ready
-        ? html`<p role="status" aria-busy="true"></p>`
-        : shown.length
-          ? html`<div class="cards">${shown}</div>`
-          : html`<p class="empty">${t(this.localize, "today.empty")} <a href="/apps">${t(this.localize, "shell.allApps")}</a></p>`}
+      ${feed === undefined
+        ? html`<p class="summary" role="status" aria-busy="true"></p>`
+        : feed === null
+          ? html`<p class="summary" role="alert">${t(this.localize, "today.loadFailed")}</p>`
+          : html`<p class="summary">${this.summary(feed)}</p>
+              <div class="grid">
+                <section class="panel" aria-labelledby="needs">
+                  <h2 id="needs">${t(this.localize, "today.needs")}</h2>
+                  ${feed.needs.length
+                    ? feed.needs.map((item) => {
+                        const when = this.when(item);
+                        return html`<a class="need" href=${item.path}>
+                          <span class="dot ${item.kind}" aria-hidden="true"></span>
+                          <span class="text"><strong>${item.title}</strong><small>${this.kind(item)}${item.detail ? ` · ${item.detail}` : ""}</small></span>
+                          <span class="when ${when.soon ? "soon" : ""}">${when.text}</span>
+                        </a>`;
+                      })
+                    : html`<p class="none">${t(this.localize, "today.empty")}</p>`}
+                </section>
+                <section class="panel" aria-labelledby="next">
+                  <h2 id="next">${t(this.localize, "today.next")}</h2>
+                  ${feed.next.length
+                    ? html`${feed.next.slice(0, 1).map(
+                        (n) => html`<div class="first">
+                          <span class="time">${this.time(n.start)} – ${this.time(n.end)}${n.call ? ` · ${t(this.localize, "today.call")}` : ""}</span>
+                          <strong><a class="plain" href=${n.path}>${n.title}</a></strong>
+                          <small>${t(this.localize, "today.people", { count: n.people })}${n.place ? ` · ${n.place}` : ""}</small>
+                          ${n.call ? html`<a class="join" href=${n.call}>${t(this.localize, "today.join")}</a>` : nothing}
+                        </div>`,
+                      )}
+                      ${feed.next.slice(1).map((n) => html`<a class="later" href=${n.path}><span>${this.time(n.start)}</span><span>${n.title}</span></a>`)}`
+                    : html`<p class="none">${t(this.localize, "today.nothingNext")}</p>`}
+                </section>
+              </div>
+              ${feed.recent.length
+                ? html`<section class="recent" aria-labelledby="recent">
+                    <h2 id="recent">${t(this.localize, "today.recent")}</h2>
+                    <div class="tiles">
+                      ${feed.recent.map(
+                        (item) => html`<a class="tile" href=${item.path}>
+                          <span class="kind">${this.kind(item)}</span>
+                          <strong>${item.title}</strong>
+                          ${item.detail ? html`<small>${item.detail}</small>` : nothing}
+                        </a>`,
+                      )}
+                    </div>
+                  </section>`
+                : nothing}`}
+      ${shown.length
+        ? html`<section class="from" aria-labelledby="from">
+            <h2 id="from">${t(this.localize, "today.fromApps")}</h2>
+            <div class="cards">${shown}</div>
+          </section>`
+        : nothing}
       <a class="all" href="/apps">${t(this.localize, "today.allApps")}</a>
     `;
   }

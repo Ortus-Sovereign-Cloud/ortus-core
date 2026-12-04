@@ -239,3 +239,36 @@ export async function signOut(): Promise<void> {
 export async function installedApps(): Promise<InstalledApp[]> {
   return (await get<{ apps: InstalledApp[] }>("/apps")).apps;
 }
+
+/** Something that waits for the person on the start page. */
+export interface TodayItem {
+  kind: string;
+  title: string;
+  detail: string;
+  at: number;
+  due?: number;
+  path: string;
+  count?: number;
+}
+
+/** Something coming up, with its call when it has one. */
+export interface TodayNext {
+  title: string;
+  start: number;
+  end: number;
+  path: string;
+  call?: string;
+  people: number;
+  place?: string;
+}
+
+export interface Today {
+  needs: TodayItem[];
+  next: TodayNext[];
+  recent: TodayItem[];
+}
+
+/** What needs the person across apps, what is next, what they had open. */
+export async function today(): Promise<Today> {
+  return get<Today>("/today");
+}

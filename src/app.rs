@@ -204,6 +204,18 @@ pub trait App: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
+    /// What waits for `user` in this app today (the start page): things
+    /// that need them, what comes next, what they had open lately. Only
+    /// what `user` may open. Nothing by default.
+    fn today<'a>(
+        &'a self,
+        _instance: &'a Instance,
+        _user: &'a str,
+        _now: i64,
+    ) -> BoxFuture<'a, Result<crate::today::Today, String>> {
+        Box::pin(async { Ok(crate::today::Today::default()) })
+    }
+
     /// Offers services to other apps, once at start.
     fn provide(&self, _instance: &Arc<Instance>, _services: &Services) {}
 

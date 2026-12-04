@@ -44,6 +44,7 @@ pub mod secrets;
 pub mod services;
 pub mod sovereignty;
 pub mod storage;
+pub mod today;
 pub mod web;
 pub mod webhooks;
 
