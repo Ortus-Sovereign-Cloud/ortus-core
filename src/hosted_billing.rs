@@ -13,8 +13,11 @@
 //! - Stripe, at the front: `POST /api/v1/hosted/billing/stripe`. The
 //!   signature (`Stripe-Signature`, HMAC-SHA256 of `"<t>.<body>"`, `t`
 //!   within five minutes) is checked before anything is parsed; events
-//!   count once (by id) and in order per subscription (by `created`); an
-//!   event of the other mode (test or live) is ignored.
+//!   count once (by id; one whose handling failed is forgotten, so Stripe's
+//!   retry is applied); a subscription event applies the subscription as
+//!   Stripe has it now (events come out of order); while a workspace's
+//!   subscription pays, another subscription's events do not change its
+//!   plan; an event of the other mode (test or live) is ignored.
 //!
 //! Settings: `ORTUS_HOSTED_STRIPE_KEY` (secret or restricted key),
 //! `ORTUS_HOSTED_STRIPE_WEBHOOK_SECRET`, `ORTUS_HOSTED_STRIPE_LIVE=1` for
@@ -145,6 +148,7 @@ impl Stripe {
         let encoded = form_encode(form);
         let request = match method {
             "GET" => client.get(format!("{}{path}?{encoded}", self.api)),
+            "DELETE" => client.delete(format!("{}{path}", self.api)),
             _ => client
                 .post(format!("{}{path}", self.api))
                 .header("Content-Type", "application/x-www-form-urlencoded")
@@ -291,6 +295,18 @@ async fn owner_call(
                 "year" => "ortus_team_yearly",
                 _ => return Err(ApiError::bad_request("The interval is month or year.")),
             };
+            if directory
+                .billing(&id)
+                .await
+                .map_err(internal)?
+                .is_some_and(|b| PAYING.contains(&b.status.as_str()) && b.subscription.is_some())
+            {
+                return Err(error(
+                    409,
+                    "already_paying",
+                    "This workspace already has a subscription: change seats or storage instead.",
+                ));
+            }
             let price = stripe.price(lookup).await?;
             let contact = directory.contact(&id).await.map_err(internal)?;
             let back = format!("{}/admin/billing", instance.config.public_url);
@@ -507,6 +523,28 @@ fn paid_or_pending(subscription: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Before a workspace is deleted: its paying subscription is cancelled at
+/// once (nothing more is charged; the billing portal goes with the
+/// workspace). An error leaves the workspace in place.
+pub async fn end_for_deletion(workspaces: &Workspaces, id: &str) -> Result<(), String> {
+    let Some(billing) = workspaces.directory().billing(id).await? else {
+        return Ok(());
+    };
+    let Some(subscription) = billing
+        .subscription
+        .filter(|_| PAYING.contains(&billing.status.as_str()) || billing.status == "incomplete")
+    else {
+        return Ok(());
+    };
+    let stripe =
+        stripe(workspaces).ok_or("billing is off, so the subscription cannot be cancelled")?;
+    stripe
+        .call("DELETE", &format!("/v1/subscriptions/{subscription}"), &[])
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("cancelling {subscription}: {}", e.message))
+}
+
 fn internal(e: String) -> ApiError {
     eprintln!("ortus: billing: {e}");
     ApiError::internal()
@@ -594,8 +632,12 @@ pub async fn webhook(workspaces: &Workspaces, request: &Request) -> Response {
     match apply(workspaces, &stripe, &event).await {
         Ok(outcome) => answer(200, outcome),
         Err(e) => {
-            // Stripe sends it again.
+            // Stripe sends it again: forget it, so the retry is applied
+            // (applying is idempotent: the subscription is read afresh).
             eprintln!("ortus: billing: {e}");
+            if let Some(id) = event["id"].as_str() {
+                let _ = workspaces.directory().forget_event(id).await;
+            }
             answer(500, "error")
         }
     }
@@ -639,7 +681,27 @@ async fn apply(
         }
         k if k.starts_with("customer.subscription.") => {
             let subscription = object["id"].as_str().unwrap_or_default();
-            let named = object["metadata"]["workspace"].as_str().unwrap_or_default();
+            // Events can arrive out of order (and several in one second):
+            // apply the subscription as it is now, not as the event saw it.
+            let fresh = if subscription.is_empty() {
+                Value::Null
+            } else {
+                stripe
+                    .call("GET", &format!("/v1/subscriptions/{subscription}"), &[])
+                    .await
+                    .map_err(|e| format!("reading {subscription}: {}", e.message))?
+            };
+            let current = fresh["id"].as_str() == Some(subscription) && fresh["status"].is_string();
+            let (object, created) = if current {
+                // As it is now: later than any event.
+                (&fresh, now_ms() / 1000)
+            } else {
+                (object, created)
+            };
+            let named = object["metadata"]["workspace"]
+                .as_str()
+                .or(event["data"]["object"]["metadata"]["workspace"].as_str())
+                .unwrap_or_default();
             let ws = if directory.exists(named).await? {
                 Some(named.to_string())
             } else {
@@ -651,11 +713,26 @@ async fn apply(
                     .await
                     .map(|_| "unmatched");
             };
-            let status = match k {
-                "customer.subscription.deleted" => "canceled",
-                "customer.subscription.paused" => "paused",
-                _ => object["status"].as_str().unwrap_or("incomplete"),
+            let status = match (k, object["status"].as_str()) {
+                (_, Some("canceled")) | ("customer.subscription.deleted", None) => "canceled",
+                (_, Some("paused")) | ("customer.subscription.paused", None) => "paused",
+                (_, Some(status)) => status,
+                (_, None) => "incomplete",
             };
+            // One subscription per workspace: while it pays, another one's
+            // events (a second purchase, now ending) do not change the plan.
+            if let Some(linked) = directory.billing(&ws).await? {
+                let other = linked
+                    .subscription
+                    .as_deref()
+                    .is_some_and(|s| s != subscription);
+                if other && PAYING.contains(&linked.status.as_str()) && !PAYING.contains(&status) {
+                    return directory
+                        .outcome(id, "other_subscription")
+                        .await
+                        .map(|_| "other_subscription");
+                }
+            }
             // The Team price's quantity is the seats; the storage price's,
             // blocks of 50 GB on top.
             let items = object["items"]["data"]

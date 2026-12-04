@@ -70,6 +70,14 @@ fn code_in(text: &str) -> String {
 }
 
 fn hosted(open: bool, smtp: Option<&str>) -> (Arc<Workspaces>, std::path::PathBuf) {
+    hosted_with(open, smtp, &[])
+}
+
+fn hosted_with(
+    open: bool,
+    smtp: Option<&str>,
+    extra: &[(&str, &str)],
+) -> (Arc<Workspaces>, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "ortus-hosted-signup-{}",
         ortus_core::auth::random_hex(6)
@@ -93,6 +101,9 @@ fn hosted(open: bool, smtp: Option<&str>) -> (Arc<Workspaces>, std::path::PathBu
     vars.insert("ORTUS_HOSTED_POW_BITS".to_string(), "8".to_string());
     if open {
         vars.insert("ORTUS_HOSTED_SIGNUP".to_string(), "open".to_string());
+    }
+    for (k, v) in extra {
+        vars.insert(k.to_string(), v.to_string());
     }
     base.vars = Vars::Own(vars);
     let settings = Settings {
@@ -333,6 +344,121 @@ fn a_person_signs_up_for_a_workspace_and_lands_in_it() {
         &client,
         "/api/v1/hosted/signup",
         &form(&solved(&client), "one-more"),
+    );
+    assert_eq!(429, r.status(), "{}", r.body_text());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_console_name_cannot_be_signed_up_for() {
+    let (workspaces, root) = hosted_with(true, None, &[("ORTUS_HOSTED_CONSOLE", "ops")]);
+    let client = TestClient::new(HostedApp::new(Arc::clone(&workspaces)));
+    let available = client
+        .get("/api/v1/hosted/names/ops")
+        .header("Host", "app.ortus.test")
+        .send();
+    assert_eq!(
+        false,
+        json_of(&available)["available"],
+        "{}",
+        available.body_text()
+    );
+    let c = solved(&client);
+    let r = post(
+        &client,
+        "/api/v1/hosted/signup",
+        &json!({
+            "challenge": c.0, "nonce": c.1,
+            "email": "someone@outside.example", "name": "Some One",
+            "workspace": "ops", "mailbox": "me",
+            "language": "en", "accept_terms": true,
+        }),
+    );
+    assert_eq!(
+        "bad_workspace_name",
+        json_of(&r)["error"]["code"],
+        "{}",
+        r.body_text()
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn one_code_makes_one_workspace_and_the_day_cap_counts_workspaces_made() {
+    let Some((smtp, api)) = mail_server() else {
+        return;
+    };
+    let (workspaces, root) =
+        hosted_with(true, Some(&smtp), &[("ORTUS_HOSTED_SIGNUPS_PER_DAY", "1")]);
+    let client = TestClient::new(HostedApp::new(Arc::clone(&workspaces)));
+    let tag = ortus_core::auth::random_hex(4);
+    let start = |who: &str, workspace: &str| {
+        let c = solved(&client);
+        let email = format!("{who}-{tag}@outside.example");
+        let r = post(
+            &client,
+            "/api/v1/hosted/signup",
+            &json!({
+                "challenge": c.0, "nonce": c.1,
+                "email": email, "name": "Taras Melnyk",
+                "workspace": workspace, "mailbox": "taras",
+                "language": "en", "accept_terms": true,
+            }),
+        );
+        assert_eq!(200, r.status(), "{}", r.body_text());
+        let ticket = json_of(&r)["ticket"].as_str().unwrap().to_string();
+        (ticket, code_in(&last_mail(&api, &email).1))
+    };
+    // Two unfinished sign-ups under a cap of one: the cap counts only
+    // workspaces made, so both are let through.
+    let (ticket, code) = start("first", "race");
+    let (other_ticket, other_code) = start("second", "later");
+
+    // The same code sent at once for two names makes one workspace.
+    let answers: Vec<(i16, Value)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = ["race-one", "race-two", "race-three"]
+            .iter()
+            .map(|name| {
+                let (workspaces, ticket, code) = (Arc::clone(&workspaces), &ticket, &code);
+                scope.spawn(move || {
+                    let client = TestClient::new(HostedApp::new(workspaces));
+                    let r = post(
+                        &client,
+                        "/api/v1/hosted/signup/verify",
+                        &json!({"ticket": ticket, "code": code, "workspace": name}),
+                    );
+                    (r.status(), json_of(&r))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let made = answers.iter().filter(|(status, _)| *status == 200).count();
+    assert_eq!(1, made, "{answers:?}");
+    for (status, body) in &answers {
+        if *status != 200 {
+            assert_eq!("signup_expired", body["error"]["code"], "{answers:?}");
+        }
+    }
+
+    // The day's one workspace is made: the other code is refused, and so
+    // is a new sign-up.
+    let r = post(
+        &client,
+        "/api/v1/hosted/signup/verify",
+        &json!({"ticket": other_ticket, "code": other_code}),
+    );
+    assert_eq!(429, r.status(), "{}", r.body_text());
+    let c = solved(&client);
+    let r = post(
+        &client,
+        "/api/v1/hosted/signup",
+        &json!({
+            "challenge": c.0, "nonce": c.1,
+            "email": format!("third-{tag}@outside.example"), "name": "Taras Melnyk",
+            "workspace": "third", "mailbox": "taras",
+            "language": "en", "accept_terms": true,
+        }),
     );
     assert_eq!(429, r.status(), "{}", r.body_text());
     std::fs::remove_dir_all(&root).ok();

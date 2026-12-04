@@ -56,6 +56,14 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
                 json!({"data": [{"id": "price_team_month"}]})
             } else if first.starts_with("POST /v1/checkout/sessions") {
                 json!({"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"})
+            } else if first.starts_with("GET /v1/subscriptions/sub_fresh") {
+                // Stripe's current state, newer than the event that named it.
+                json!({"id": "sub_fresh", "customer": "cus_1", "status": "active",
+                "items": {"data": [
+                    {"id": "si_f", "quantity": 7, "current_period_end": 1_900_000_000, "price": {"lookup_key": "ortus_team_monthly", "recurring": {"interval": "month"}}}
+                ]}})
+            } else if first.starts_with("GET /v1/subscriptions/sub_broken") {
+                json!({"error": {"message": "down"}})
             } else if first.starts_with("GET /v1/subscriptions/sub_1") {
                 json!({"id": "sub_1", "items": {"data": [
                     {"id": "si_storage", "quantity": 2, "price": {"lookup_key": "ortus_storage_50gb_monthly"}},
@@ -74,9 +82,14 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
                 json!({})
             };
             let body = answer.to_string();
+            let status = if first.contains("sub_broken") {
+                "500 Internal Server Error"
+            } else {
+                "200 OK"
+            };
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -458,6 +471,60 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
         owner_call("GET", &member, "/api/v1/me", "").status(),
         "everyone still in"
     );
+
+    // Out of order: an older event of a new subscription applies the
+    // subscription as Stripe has it now.
+    let early = event(
+        "evt_8",
+        "customer.subscription.updated",
+        10,
+        json!({"id": "sub_fresh", "customer": "cus_1", "status": "incomplete", "metadata": {"workspace": ws.id},
+        "items": {"data": [{"quantity": 1, "price": {"lookup_key": "ortus_team_monthly", "recurring": {"interval": "month"}}}]}}),
+    );
+    assert_eq!("team", outcome(deliver(&early, true)));
+    assert_eq!(Some(7), alpha.limits().seats);
+    // Paying: no second subscription.
+    let again = owner_call(
+        "POST",
+        &owner,
+        "/api/v1/workspace/billing/checkout",
+        r#"{"interval":"month","seats":3}"#,
+    );
+    assert_eq!(409, again.status(), "{}", again.body_text());
+    assert_eq!("already_paying", json_of(&again)["error"]["code"]);
+    // Another subscription ending does not end the paying one's plan.
+    let other = event(
+        "evt_9",
+        "customer.subscription.deleted",
+        500,
+        subscription("canceled", 3),
+    );
+    assert_eq!("other_subscription", outcome(deliver(&other, true)));
+    assert_eq!("team", alpha.limits().plan);
+    // An event whose handling failed is not a duplicate when Stripe retries.
+    let broken = event(
+        "evt_10",
+        "customer.subscription.updated",
+        600,
+        json!({"id": "sub_broken", "status": "active", "metadata": {"workspace": ws.id}}),
+    );
+    assert_eq!(500, deliver(&broken, true).status());
+    assert_eq!("error", outcome(deliver(&broken, true)), "tried again");
+
+    // Deleting the workspace cancels the paying subscription first.
+    rt.block_on(ortus_core::hosted_billing::end_for_deletion(
+        &workspaces,
+        &ws.id,
+    ))
+    .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("DELETE /v1/subscriptions/sub_fresh ")),
+        "cancelled at Stripe"
+    );
+
     drop(alpha);
     std::fs::remove_dir_all(&root).ok();
 }

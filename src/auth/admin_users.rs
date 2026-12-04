@@ -580,6 +580,10 @@ async fn change(
         // Back from a suspension: someone who never set up a way to sign
         // in is invited again (their invitation must still be accepted).
         Some("active") if user.state == State::Suspended => {
+            // Coming back takes a seat again: not past the plan's seats.
+            if let Some(max) = crate::plans::seats_full(store, &ortus.limits()).await? {
+                return Err(crate::plans::seats_full_error(max));
+            }
             Some(if has_sign_in(store, &id).await? {
                 State::Active
             } else {

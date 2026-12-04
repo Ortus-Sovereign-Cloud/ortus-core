@@ -535,6 +535,18 @@ impl Directory {
             .map_err(|e| e.to_string())
     }
 
+    /// Forgets a Stripe event whose handling failed, so its retry is applied.
+    pub async fn forget_event(&self, event: &str) -> Result<(), String> {
+        self.store
+            .execute(
+                "DELETE FROM hosted_billing_events WHERE id = $1 AND outcome = 'received'",
+                &[event.into()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// Records what came of a Stripe event.
     pub async fn outcome(&self, event: &str, outcome: &str) -> Result<(), String> {
         self.store
@@ -1459,6 +1471,16 @@ async fn delete_workspace(
         Ok(Some(ws)) => ws,
         _ => return not_found(request),
     };
+    // Nothing more is charged for a workspace that is gone.
+    if let Err(e) = crate::hosted_billing::end_for_deletion(workspaces, &ws.id).await {
+        eprintln!("ortus: hosted: deleting {name}: {e}");
+        return crate::api::ApiError {
+            status: 409,
+            code: "billing_not_cancelled",
+            message: "The subscription could not be cancelled, so nothing was deleted. Try again, or cancel it in Manage billing first.".into(),
+        }
+        .response(request);
+    }
     if let Err(e) = workspaces.delete(&ws).await {
         eprintln!("ortus: hosted: deleting {name}: {e}");
         return crate::api::ApiError::internal().response(request);

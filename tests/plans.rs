@@ -91,3 +91,59 @@ fn storage_is_counted_across_apps() {
         ortus_core::plans::storage_fits(&instance, 4)
     ));
 }
+
+/// Suspending someone frees their seat, but bringing them back takes one:
+/// not past the plan's seats (no endless free seats by suspending).
+#[test]
+fn coming_back_from_a_suspension_needs_a_free_seat() {
+    let instance = testing::instance(Vec::new());
+    instance.set_limits(Limits {
+        plan: "free".into(),
+        seats: Some(2),
+        ..Limits::default()
+    });
+    let owner = signed_in(&instance, "olena@ministry.example", Role::Owner);
+    let client = TestClient::new(ortus_core::app(Arc::clone(&instance)));
+    let send = |method: &str, path: &str, body: &str| {
+        let r = match method {
+            "PATCH" => client.patch(path),
+            _ => client.post(path),
+        };
+        r.header("Cookie", &format!("ortus={owner}"))
+            .header("X-Requested-With", "ortus")
+            .header("Content-Type", "application/json")
+            .body_text(body)
+            .send()
+    };
+    let taras = send(
+        "POST",
+        "/api/v1/admin/users",
+        r#"{"email":"taras@ministry.example","name":"Taras"}"#,
+    );
+    assert_eq!(200, taras.status(), "{}", taras.body_text());
+    let taras: serde_json::Value = serde_json::from_str(taras.body_text()).unwrap();
+    let path = format!("/api/v1/admin/users/{}", taras["id"].as_str().unwrap());
+    assert_eq!(
+        200,
+        send("PATCH", &path, r#"{"state":"suspended"}"#).status()
+    );
+    assert_eq!(
+        200,
+        send(
+            "POST",
+            "/api/v1/admin/users",
+            r#"{"email":"iryna@ministry.example","name":"Iryna"}"#
+        )
+        .status(),
+        "the suspended seat is free"
+    );
+    let back = send("PATCH", &path, r#"{"state":"active"}"#);
+    assert_eq!(403, back.status(), "{}", back.body_text());
+    assert!(back.body_text().contains("seats_full"));
+    instance.set_limits(Limits {
+        plan: "team".into(),
+        seats: Some(3),
+        ..Limits::default()
+    });
+    assert_eq!(200, send("PATCH", &path, r#"{"state":"active"}"#).status());
+}

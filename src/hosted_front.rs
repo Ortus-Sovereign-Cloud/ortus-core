@@ -10,7 +10,8 @@
 //!    own address, their name, the workspace name and their mailbox there.
 //!    A code goes to their own address (the message also says to look in
 //!    the spam folder); nothing is made yet. Limits per address, per
-//!    network (/24 and /64), per mail address and per day.
+//!    network (/24 and /64, and /16 and /48), per mail address, and a cap
+//!    of workspaces made per day.
 //! 3. `POST /api/v1/hosted/signup/verify` with the code makes the workspace,
 //!    its owner (whose account address is their mailbox in it) and its
 //!    mail domain, and answers a one-time link that signs them in there. A
@@ -36,6 +37,8 @@ const DAY: i64 = 24 * HOUR;
 const CHALLENGE_MS: i64 = 10 * MINUTE;
 const CODE_MS: i64 = 15 * MINUTE;
 const CODE_TRIES: i64 = 5;
+/// `tries` of a sign-up whose workspace is being made.
+const CLAIMED: i64 = 1_000;
 
 /// What the front keeps in the directory's database.
 pub(crate) const SIGNUP: Migration = Migration {
@@ -132,6 +135,61 @@ fn network(ip: &str) -> String {
     }
 }
 
+/// Workspaces made by sign-up (the day's cap).
+const MADE: &str = "made";
+
+/// The wider network for limits: IPv6 /48 (one site's whole range), IPv4 /16.
+fn wide_network(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            let o = v4.octets();
+            format!("{}.{}.0.0/16", o[0], o[1])
+        }
+        Ok(std::net::IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_none() => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2])
+        }
+        Ok(std::net::IpAddr::V6(v6)) => v6
+            .to_ipv4_mapped()
+            .map_or(ip.to_string(), |v4| wide_network(&v4.to_string())),
+        Err(_) => ip.to_string(),
+    }
+}
+
+/// Takes one attempt under each key, then refuses when any is past its
+/// limit in its window. Recorded first and counted after, so parallel
+/// requests cannot all pass the check together.
+async fn take(
+    store: &dyn AsyncStore,
+    keys: &[(String, i64, i64)],
+    now: i64,
+) -> Result<(), ApiError> {
+    store
+        .execute(
+            "DELETE FROM hosted_attempts WHERE at < $1",
+            &[(now - 2 * DAY).into()],
+        )
+        .await?;
+    for (key, _, _) in keys {
+        store
+            .execute(
+                "INSERT INTO hosted_attempts (key, at) VALUES ($1, $2)",
+                &[key.as_str().into(), now.into()],
+            )
+            .await?;
+    }
+    for (key, window, max) in keys {
+        if attempts(store, key, now - window).await? > *max {
+            return Err(error(
+                429,
+                "too_many_signups",
+                "Too many sign-ups from here or for this address. Try again tomorrow.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// How many attempts under `key` since `since`.
 async fn attempts(store: &dyn AsyncStore, key: &str, since: i64) -> Result<i64, ApiError> {
     Ok(store
@@ -196,7 +254,7 @@ pub async fn answer(
             "not_from_client",
             "Changes must come from the Ortus client (X-Requested-With: ortus).",
         )),
-        ("POST", "/api/v1/hosted/challenge") => challenge(workspaces).await,
+        ("POST", "/api/v1/hosted/challenge") => challenge(workspaces, request, connection).await,
         ("POST", "/api/v1/hosted/signup") => sign_up(workspaces, request, connection).await,
         ("POST", "/api/v1/hosted/signup/verify") => verify(workspaces, request).await,
         _ => Err(ApiError::not_found("There is nothing here.")),
@@ -223,10 +281,18 @@ fn about(workspaces: &Workspaces) -> Result<Response, ApiError> {
     })))
 }
 
+/// Whether sign-up may make a workspace of this name: a valid name that is
+/// not the operators' console workspace (which only `hosted-create` makes,
+/// even before it exists or after its name is released).
+fn can_sign_up(workspaces: &Workspaces, name: &str) -> bool {
+    Directory::name_is_valid(name)
+        && crate::hosted_console::console_name(workspaces).as_deref() != Some(name)
+}
+
 /// Whether a workspace name can be had.
 async fn name(workspaces: &Workspaces, name: &str) -> Result<Response, ApiError> {
     let name = name.trim().to_ascii_lowercase();
-    let valid = Directory::name_is_valid(&name);
+    let valid = can_sign_up(workspaces, &name);
     let taken = valid
         && workspaces
             .directory()
@@ -242,7 +308,11 @@ fn closed() -> ApiError {
 }
 
 /// A proof-of-work challenge, once and for ten minutes.
-async fn challenge(workspaces: &Workspaces) -> Result<Response, ApiError> {
+async fn challenge(
+    workspaces: &Workspaces,
+    request: &Request,
+    connection: &ConnectionInfo,
+) -> Result<Response, ApiError> {
     let rules = rules(workspaces);
     if !rules.open {
         return Err(closed());
@@ -253,6 +323,15 @@ async fn challenge(workspaces: &Workspaces) -> Result<Response, ApiError> {
         crate::auth::random_hex(16),
         now_ms(),
     );
+    // Each puzzle is a row: not without end from one place.
+    let client =
+        crate::auth::client_address(request, connection, &workspaces.base().trusted_proxies);
+    take(
+        store,
+        &[(format!("puzzle:{}", network(&client)), HOUR, 60)],
+        now,
+    )
+    .await?;
     store
         .execute(
             "DELETE FROM hosted_challenges WHERE expires_at < $1",
@@ -356,7 +435,7 @@ async fn sign_up(
             "Give your name (up to 100 letters).",
         ));
     }
-    if !Directory::name_is_valid(&workspace) {
+    if !can_sign_up(workspaces, &workspace) {
         return Err(error(
             400,
             "bad_workspace_name",
@@ -383,35 +462,26 @@ async fn sign_up(
     // Limits: per address, per network, per mail address, per day.
     let client =
         crate::auth::client_address(request, connection, &workspaces.base().trusted_proxies);
-    let keys = [
-        (format!("ip:{client}"), HOUR, 5),
-        (format!("net:{}", network(&client)), DAY, 20),
-        (format!("email:{email}"), DAY, 3),
-        ("all".to_string(), DAY, rules.per_day),
-    ];
-    for (key, window, max) in &keys {
-        if attempts(store, key, now - window).await? >= *max {
-            return Err(error(
-                429,
-                "too_many_signups",
-                "Too many sign-ups from here or for this address. Try again tomorrow.",
-            ));
-        }
+    // The day's cap counts workspaces made (verified), so strangers'
+    // unfinished sign-ups cannot close sign-up for everyone.
+    if attempts(store, MADE, now - DAY).await? >= rules.per_day {
+        return Err(error(
+            429,
+            "too_many_signups",
+            "Too many sign-ups from here or for this address. Try again tomorrow.",
+        ));
     }
-    store
-        .execute(
-            "DELETE FROM hosted_attempts WHERE at < $1",
-            &[(now - 2 * DAY).into()],
-        )
-        .await?;
-    for (key, _, _) in &keys {
-        store
-            .execute(
-                "INSERT INTO hosted_attempts (key, at) VALUES ($1, $2)",
-                &[key.as_str().into(), now.into()],
-            )
-            .await?;
-    }
+    take(
+        store,
+        &[
+            (format!("ip:{client}"), HOUR, 5),
+            (format!("net:{}", network(&client)), DAY, 20),
+            (format!("wide:{}", wide_network(&client)), DAY, 40),
+            (format!("email:{email}"), DAY, 3),
+        ],
+        now,
+    )
+    .await?;
 
     let Some(outgoing) = workspaces.base().outgoing_mail.clone() else {
         return Err(error(
@@ -508,33 +578,63 @@ async fn verify(workspaces: &Arc<Workspaces>, request: &Request) -> Result<Respo
     let row = rows.first().ok_or_else(gone)?;
     let text = |i: usize| row.text(i).unwrap_or_default().to_string();
     let (email, person, asked, mailbox) = (text(0), text(1), text(2), text(3));
-    if row.int(6).unwrap_or(CODE_TRIES) >= CODE_TRIES {
+    // A try is taken in one conditional statement before the code is
+    // compared, so parallel guesses cannot pass the limit together.
+    let took = store
+        .execute(
+            "UPDATE hosted_signups SET tries = tries + 1 WHERE ticket_hash = $1 AND expires_at >= $2 AND tries < $3",
+            &[hash.as_str().into(), now.into(), CODE_TRIES.into()],
+        )
+        .await?;
+    if took != 1 {
         return Err(gone());
     }
     if sha(&format!("{}:{}", input.ticket.trim(), input.code.trim())) != text(5) {
-        store
-            .execute(
-                "UPDATE hosted_signups SET tries = tries + 1 WHERE ticket_hash = $1",
-                &[hash.as_str().into()],
-            )
-            .await?;
         return Err(error(400, "wrong_code", "That code is not right."));
     }
     let workspace = input
         .workspace
         .map(|w| w.trim().to_ascii_lowercase())
         .unwrap_or(asked);
-    if !Directory::name_is_valid(&workspace) {
+    if !can_sign_up(workspaces, &workspace) {
         return Err(error(
             400,
             "bad_workspace_name",
             "A workspace name has 3 to 30 small letters, digits and hyphens.",
         ));
     }
+    if attempts(store, MADE, now - DAY).await? >= rules(workspaces).per_day {
+        return Err(error(
+            429,
+            "too_many_signups",
+            "Too many sign-ups from here or for this address. Try again tomorrow.",
+        ));
+    }
+    // Claim the sign-up before making anything: one ticket makes one
+    // workspace, however many requests carry it at once.
+    let claimed = store
+        .execute(
+            "UPDATE hosted_signups SET tries = $2 WHERE ticket_hash = $1 AND tries <= $3",
+            &[hash.as_str().into(), CLAIMED.into(), CODE_TRIES.into()],
+        )
+        .await?;
+    if claimed != 1 {
+        return Err(gone());
+    }
+    let tries = row.int(6).unwrap_or(CODE_TRIES - 1) + 1;
+    let unclaim = || async {
+        let _ = store
+            .execute(
+                "UPDATE hosted_signups SET tries = $2 WHERE ticket_hash = $1",
+                &[hash.as_str().into(), tries.into()],
+            )
+            .await;
+    };
     let (ws, instance) = match workspaces.create(&workspace, now).await {
         Ok(made) => made,
         Err(e) if e.contains("is taken") => {
             // The code stays good: the page asks for another name.
+            unclaim().await;
             return Err(error(
                 409,
                 "name_taken",
@@ -543,6 +643,7 @@ async fn verify(workspaces: &Arc<Workspaces>, request: &Request) -> Result<Respo
         }
         Err(e) => {
             eprintln!("ortus: hosted: making workspace {workspace}: {e}");
+            unclaim().await;
             return Err(ApiError::internal());
         }
     };
@@ -550,6 +651,12 @@ async fn verify(workspaces: &Arc<Workspaces>, request: &Request) -> Result<Respo
         .execute(
             "DELETE FROM hosted_signups WHERE ticket_hash = $1",
             &[hash.as_str().into()],
+        )
+        .await?;
+    store
+        .execute(
+            "INSERT INTO hosted_attempts (key, at) VALUES ($1, $2)",
+            &[MADE.into(), now.into()],
         )
         .await?;
     let domain = format!("{}.{}", ws.name, workspaces.settings().domain);

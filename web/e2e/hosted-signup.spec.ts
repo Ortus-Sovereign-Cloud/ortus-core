@@ -1,6 +1,7 @@
 // Hosted Ortus: someone signs up for a workspace at app.<domain>, gets a
 // code at their own address (read from Mailpit, a test mail server),
 // and lands in their new workspace, signed in as its owner.
+import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
 import en from "../src/locales/en.js";
 import { hostedPort } from "../playwright.config.js";
@@ -113,10 +114,6 @@ test("someone signs up for a workspace and lands in it as its owner", async ({
 test("the operators' own workspace has the owner console", async ({
   browser,
 }) => {
-  test.skip(
-    !process.env.ORTUS_TEST_SMTP,
-    "needs a test mail server (ORTUS_TEST_SMTP, ORTUS_TEST_MAILPIT)",
-  );
   // axe below: this context lifts the page's script policy.
   const page = await (
     await browser.newContext({
@@ -124,19 +121,29 @@ test("the operators' own workspace has the owner console", async ({
       bypassCSP: true,
     })
   ).newPage();
-  const email = `bohdan-${Math.random().toString(36).slice(2, 8)}@outside.example`;
-  await page.goto(FRONT);
-  await page.getByLabel(en["signUp.name"]).fill("Bohdan");
-  await page.getByLabel(en["hosted.email"]).fill(email);
-  await page.getByLabel(en["hosted.workspace"]).fill("ops");
-  await page.getByRole("checkbox").check();
-  await page.getByRole("button", { name: en["signUp.submit"] }).click();
-  await expect(page.getByLabel(en["signUp.code"])).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.getByLabel(en["signUp.code"]).fill(await code(email));
-  await page.getByRole("button", { name: en["hosted.create"] }).click();
-  await page.getByRole("button", { name: en["webTicket.continue"] }).click();
+  // Sign-up refuses the console's name: only the operators make it.
+  const asked = await page.request.get(`${FRONT}api/v1/hosted/names/ops`);
+  expect((await asked.json()).available).toBe(false);
+  const made = execFileSync(
+    process.env.ORTUS_E2E_BINARY ?? "../target/debug/ortus-core",
+    ["hosted-create", "ops"],
+    {
+      env: {
+        ...process.env,
+        ORTUS_DATA_DIR: "test-results/hosted",
+        ORTUS_HOSTED_DOMAIN: `localhost:${hostedPort}`,
+        ORTUS_HOSTED_SCHEME: "http",
+        ORTUS_HOSTED_CONSOLE: "ops",
+      },
+      encoding: "utf8",
+    },
+  );
+  const link = /(http:\/\/\S+\/setup#\S+)/.exec(made)?.[1];
+  expect(link, made).toBeTruthy();
+  await page.goto(link!);
+  await page.getByLabel("Your name").fill("Bohdan");
+  await page.getByLabel("Work email").fill("bohdan@ops.example");
+  await page.getByRole("button", { name: "Create the owner" }).click();
   await expect(
     page.getByRole("navigation", { name: en["shell.apps"] }),
   ).toBeVisible();
