@@ -13,9 +13,9 @@ const at = (h: number, m = 0, dayOffset = 0) => new Date(2026, 11, 2 + dayOffset
 const FEED = {
   needs: [
     { kind: "approval", title: "Approve the invoice for Harbour Library drawings", detail: "from Sofia Reyes · due 14:00", at: at(9, 12), due: at(14), path: "/approvals/1" },
-    { kind: "mail", title: "Structural comments on the level 2 slab", detail: "Jonas Berg · 2 attachments", at: at(11, 42), path: "/mail/m/1" },
+    { kind: "mail", title: "Structural comments on the level 2 slab", detail: "Jonas Berg", at: at(11, 42), path: "/mail/m/1", count: 2 },
     { kind: "mention", title: "“Can we show the new façade renders at the review?”", detail: "#harbour-library · Daniel Okafor", at: at(12, 5), path: "/chat/r/1" },
-    { kind: "comments", title: "Competition brief, Wola Courtyards", detail: "2 comments for you", at: at(16, 0, -1), path: "/docs/d/1" },
+    { kind: "comments", title: "Competition brief, Wola Courtyards", detail: "", at: at(16, 0, -1), count: 2, path: "/docs/d/1" },
   ],
   next: [
     { title: "Client review, Harbour Library", start: at(15), end: at(15, 45), path: "/calendar/e/1", call: "/calls/room/1", people: 6, place: "city library team" },
@@ -23,10 +23,10 @@ const FEED = {
     { title: "Studio drinks", start: at(18), end: at(20), path: "/calendar/e/3", people: 12 },
   ],
   recent: [
-    { kind: "sheet", title: "Area schedule, Harbour Library", detail: "Edited 20 min ago", at: at(12, 45), path: "/docs/s/1" },
-    { kind: "document", title: "Competition brief, v2", detail: "Edited yesterday", at: at(17, 0, -1), path: "/docs/d/2" },
-    { kind: "folder", title: "Site photos, November", detail: "48 files", at: at(10), path: "/drive/f/1" },
-    { kind: "room", title: "#wola-courtyards", detail: "6 unread", at: at(11), path: "/chat/r/2" },
+    { kind: "sheet", title: "Area schedule, Harbour Library", detail: "", at: at(12, 45), path: "/docs/s/1" },
+    { kind: "document", title: "Competition brief, v2", detail: "", at: at(13, 0, -1), path: "/docs/d/2" },
+    { kind: "folder", title: "Site photos, November", detail: "", at: at(10), path: "/drive/f/1", count: 48 },
+    { kind: "room", title: "#wola-courtyards", detail: "", at: at(11), path: "/chat/r/2", count: 6 },
   ],
 };
 
@@ -56,6 +56,9 @@ test("Today shows what needs the person, what is next and where they left off", 
   await expect(next).toContainText("6 people · city library team");
   await expect(next.getByRole("link", { name: /16:30/ })).toContainText("Wola Courtyards design sync");
   const recent = page.getByRole("region", { name: en["today.recent"] });
+  await expect(page.getByText("Mail · Jonas Berg · 2 attachments")).toBeVisible();
+  await expect(page.getByText("Document · 2 comments for you")).toBeVisible();
+  await expect(recent.getByRole("link")).toHaveText([/Edited 20 min\. ago/, /Edited yesterday/, /48 files/, /6 unread/]);
   await expect(recent.getByRole("link")).toHaveText([/Spreadsheet\s*Area schedule/, /Document\s*Competition brief, v2/, /Folder\s*Site photos/, /Chat\s*#wola-courtyards/]);
   expect(await axe(page)).toEqual([]);
   await page.screenshot({ path: "test-results/screens/next-ui-today.png" });

@@ -338,6 +338,26 @@ export class OrtusToday extends LitElement {
     return key in en ? t(this.localize, key) : app ? appName(this.localize, app) : item.kind;
   }
 
+  /** The words for an item's number, by its kind ("2 attachments",
+   *  "6 unread", "48 files"), and "Edited 20 min ago" for what was open. */
+  private note(item: TodayItem, recent = false): string {
+    const parts = item.detail ? [item.detail] : [];
+    const count = item.count;
+    const key = (
+      { mail: "today.count.mail", comments: "today.count.comments", mention: "today.count.unread", room: "today.count.unread", folder: "today.count.files" } as Record<string, MessageKey>
+    )[item.kind];
+    if (count !== undefined && key) parts.push(t(this.localize, key, { count }));
+    else if (recent && ["document", "sheet", "file"].includes(item.kind)) parts.push(t(this.localize, "today.edited", { when: this.ago(item.at) }));
+    return parts.join(" · ");
+  }
+
+  /** "20 min ago", "yesterday". */
+  private ago(ms: number): string {
+    const minutes = Math.round((ms - Date.now()) / 60_000);
+    const relative = new Intl.RelativeTimeFormat(this.localize.lang, { numeric: "auto", style: "short" });
+    return Math.abs(minutes) < 60 ? relative.format(minutes, "minute") : Math.abs(minutes) < 1440 ? relative.format(Math.round(minutes / 60), "hour") : relative.format(Math.round(minutes / 1440), "day");
+  }
+
   private summary(feed: Today): string {
     const count = feed.needs.length;
     if (!count) return t(this.localize, "today.empty");
@@ -375,7 +395,7 @@ export class OrtusToday extends LitElement {
                         const when = this.when(item);
                         return html`<a class="need" href=${item.path}>
                           <span class="dot ${item.kind}" aria-hidden="true"></span>
-                          <span class="text"><strong>${item.title}</strong><small>${this.kind(item)}${item.detail ? ` · ${item.detail}` : ""}</small></span>
+                          <span class="text"><strong>${item.title}</strong><small>${[this.kind(item), this.note(item)].filter(Boolean).join(" · ")}</small></span>
                           <span class="when ${when.soon ? "soon" : ""}">${when.text}</span>
                         </a>`;
                       })
@@ -404,7 +424,7 @@ export class OrtusToday extends LitElement {
                         (item) => html`<a class="tile" href=${item.path}>
                           <span class="kind">${this.kind(item)}</span>
                           <strong>${item.title}</strong>
-                          ${item.detail ? html`<small>${item.detail}</small>` : nothing}
+                          ${this.note(item, true) ? html`<small>${this.note(item, true)}</small>` : nothing}
                         </a>`,
                       )}
                     </div>
