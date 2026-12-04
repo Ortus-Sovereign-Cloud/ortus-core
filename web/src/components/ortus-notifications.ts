@@ -94,15 +94,46 @@ export class OrtusNotifications extends LitElement {
     header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      gap: 8px;
       padding-block: 22px 16px;
       padding-inline: 24px;
       border-block-end: 1px solid var(--ortus-line);
     }
     h2 {
       margin: 0;
+      margin-inline-end: auto;
       font-size: 20px;
       font-weight: 600;
+    }
+    header .mark {
+      padding-block: 8px;
+      padding-inline: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--ortus-line-strong, #2a2e3a);
+      background: none;
+      color: var(--ortus-text);
+      font: 500 14px var(--ortus-font);
+      cursor: pointer;
+    }
+    header .mark:disabled {
+      color: var(--ortus-text-3);
+      cursor: default;
+    }
+    header .gear {
+      inline-size: 36px;
+      block-size: 36px;
+      padding: 0;
+      border: 0;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ortus-text-2);
+    }
+    button:focus-visible,
+    a:focus-visible {
+      outline: 2px solid var(--ortus-accent);
+      outline-offset: 2px;
     }
     header a,
     .tabs button {
@@ -129,62 +160,108 @@ export class OrtusNotifications extends LitElement {
       color: #0a0b10;
       border-color: transparent;
     }
+    h3 {
+      margin: 0;
+      padding-block: 14px 6px;
+      padding-inline: 24px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ortus-text-3);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
     ul {
       list-style: none;
       margin: 0;
-      padding-block: 4px 12px;
+      padding-block: 0 8px;
       padding-inline: 12px;
       display: grid;
-      gap: 6px;
+      gap: 2px;
     }
-    li a {
+    li {
       display: flex;
-      align-items: center;
-      gap: 14px;
+      align-items: flex-start;
+      gap: 12px;
       padding: 12px;
       border-radius: 14px;
-      color: inherit;
-      text-decoration: none;
     }
-    li a.unread {
-      background: #161922;
+    li.unread {
+      background: rgba(142, 162, 255, 0.06);
     }
-    li a:hover {
+    li:hover {
       background: #1b1f2a;
     }
-    .icon {
-      inline-size: 40px;
-      block-size: 40px;
-      flex: none;
-      border-radius: 12px;
-      background: #1e2230;
-      color: var(--ortus-accent, #8ea2ff);
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .icon.alert {
-      background: rgb(255 122 110 / 0.15);
-      color: #ff9a92;
-    }
-    .text {
+    .body {
       flex: 1;
       min-inline-size: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
-    .text strong {
-      display: block;
-      font-weight: 500;
+    .body > a {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: inherit;
+      text-decoration: none;
+      border-radius: 6px;
     }
-    .text small {
+    .line {
+      font-size: 14px;
+      line-height: 1.4;
+      color: var(--ortus-text-2);
+    }
+    .line .who {
+      color: var(--ortus-text);
+      font-weight: 600;
+    }
+    .body small {
       color: var(--ortus-text-3);
       font-size: 13px;
     }
     .unread-dot {
       inline-size: 8px;
       block-size: 8px;
+      flex: none;
+      margin-block-start: 6px;
       border-radius: 50%;
       background: var(--ortus-accent, #8ea2ff);
+    }
+    .unread-dot.seen {
+      background: transparent;
+    }
+    .answers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .answers button,
+    .open {
+      block-size: 36px;
+      padding-inline: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--ortus-line-input, #333846);
+      background: transparent;
+      color: var(--ortus-text);
+      font: 500 13px var(--ortus-font);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      text-decoration: none;
+    }
+    .answers button.primary {
+      border-color: transparent;
+      background: var(--ortus-accent);
+      color: var(--ortus-bg);
+      font-weight: 600;
+    }
+    .open {
+      flex: none;
+    }
+    .said {
+      margin: 0;
+      font-size: 13px;
+      color: var(--ortus-text-2);
     }
     .none {
       padding: 24px;
@@ -213,6 +290,8 @@ export class OrtusNotifications extends LitElement {
   @state() private listing: Listing | null = null;
   @state() private open = false;
   @state() private tab: Tab = "all";
+  /** Invitations answered from here, by notification. */
+  @state() private answered: Record<string, string> = {};
   private timer = 0;
 
   override connectedCallback(): void {
@@ -265,11 +344,80 @@ export class OrtusNotifications extends LitElement {
     return new Date(at).toLocaleDateString(document.documentElement.lang || undefined, { day: "numeric", month: "short" });
   }
 
+  /** Everything read at once. */
+  private async markAll(): Promise<void> {
+    await call("POST", "/notifications/read", { all: true }).catch(() => undefined);
+    await this.load();
+  }
+
+  /** An invitation answered from here: the event's own answer. */
+  private async answer(item: Item, answer: "accepted" | "tentative" | "declined"): Promise<void> {
+    const path = item.args?.rsvp;
+    if (typeof path !== "string" || !path.startsWith("/calendar/events/")) return;
+    try {
+      await call("POST", path, { answer });
+      this.answered = { ...this.answered, [item.id]: answer };
+      if (!item.read) await call("POST", "/notifications/read", { ids: [item.id] }).catch(() => undefined);
+      await this.load();
+    } catch {
+      this.answered = { ...this.answered, [item.id]: "failed" };
+    }
+  }
+
+  /** The title, with who it is from in bold. */
+  private titled(i: Item) {
+    const title = this.titleOf(i);
+    const who = typeof i.args?.who === "string" ? i.args.who : "";
+    const at = who ? title.indexOf(who) : -1;
+    if (at < 0) return title;
+    return html`${title.slice(0, at)}<strong class="who">${who}</strong>${title.slice(at + who.length)}`;
+  }
+
+  /** An invitation's time ("Thursday 10:00 – 11:30"). */
+  private span(i: Item): string | undefined {
+    const { start, end } = i.args ?? {};
+    if (typeof start !== "number" || typeof end !== "number") return undefined;
+    const lang = document.documentElement.lang || undefined;
+    const day = new Intl.DateTimeFormat(lang, { weekday: "long" }).format(new Date(start));
+    const time = (ms: number) => new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+    return `${day} ${time(start)} – ${time(end)}`;
+  }
+
+  private row(i: Item) {
+    const rsvp = typeof i.args?.rsvp === "string";
+    const done = this.answered[i.id];
+    return html`<li class=${i.read ? "" : "unread"}>
+      <span class="unread-dot ${i.read ? "seen" : ""}" role=${i.read ? nothing : "img"} aria-label=${i.read ? nothing : t(this.localize, "notify.unreadOne")}></span>
+      <div class="body">
+        <a href=${i.path} @click=${(e: Event) => this.go(i, e)}>
+          <span class="line">${this.titled(i)}</span>
+          <small>${[i.key === "invite" ? t(this.localize, "today.kind.invitation") : t(this.localize, `notify.kind.${i.kind}` as MessageKey), this.span(i) ?? this.detailOf(i)].join(" · ")}</small>
+        </a>
+        ${rsvp
+          ? done === "failed"
+            ? html`<p class="said" role="alert">${t(this.localize, "notify.answerFailed")}</p>`
+            : done
+              ? html`<p class="said" role="status">${t(this.localize, `notify.answered.${done}` as MessageKey)}</p>`
+              : html`<div class="answers" role="group" aria-label=${t(this.localize, "notify.answer")}>
+                  <button class="primary" @click=${() => this.answer(i, "accepted")}>${t(this.localize, "notify.accept")}</button>
+                  <button @click=${() => this.answer(i, "tentative")}>${t(this.localize, "notify.maybe")}</button>
+                  <button @click=${() => this.answer(i, "declined")}>${t(this.localize, "notify.decline")}</button>
+                </div>`
+          : nothing}
+      </div>
+      ${i.kind === "approval" && !i.read ? html`<a class="open" href=${i.path} @click=${(e: Event) => this.go(i, e)}>${t(this.localize, "notify.openIt")}</a>` : nothing}
+    </li>`;
+  }
+
   override render() {
     const l = this.listing;
     const unread = l?.unread ?? 0;
     const counts = l?.counts ?? {};
     const items = (l?.items ?? []).filter((i) => this.tab === "all" || i.kind === this.tab);
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const today = items.filter((i) => i.at >= midnight.getTime());
+    const earlier = items.filter((i) => i.at < midnight.getTime());
     const tabs: [Tab, string, number][] = [
       ["all", t(this.localize, "notify.all"), unread],
       ["mention", t(this.localize, "notify.mentions"), counts.mention ?? 0],
@@ -278,29 +426,33 @@ export class OrtusNotifications extends LitElement {
     ];
     return html`
       <button class="bell" popovertarget="panel" aria-haspopup="dialog" aria-expanded=${this.open ? "true" : "false"} aria-label=${unread ? t(this.localize, "notify.unread", { count: unread }) : t(this.localize, "notify.open")}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10 20a2 2 0 0 0 4 0" /></svg>
         ${unread ? html`<span class="dot" aria-hidden="true"></span>` : nothing}
       </button>
       <div id="panel" popover role="dialog" aria-label=${t(this.localize, "notify.title")} @toggle=${(e: ToggleEvent) => ((this.open = e.newState === "open"), this.open && void this.load())}>
         <header>
           <h2>${t(this.localize, "notify.title")}</h2>
-          <a href="/settings">${t(this.localize, "notify.settings")}</a>
+          <button class="mark" ?disabled=${!unread} @click=${() => void this.markAll()}>${t(this.localize, "notify.markAll")}</button>
+          <a class="gear" href="/settings" aria-label=${t(this.localize, "notify.settings")}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" /></svg>
+          </a>
         </header>
-        <div class="tabs" role="toolbar">
+        <div class="tabs" role="toolbar" aria-label=${t(this.localize, "notify.filter")}>
           ${tabs.map(([k, label, n]) => html`<button aria-pressed=${this.tab === k ? "true" : "false"} @click=${() => (this.tab = k)}>${label}${n ? ` ${n}` : ""}</button>`)}
         </div>
         ${items.length
-          ? html`<ul>
-              ${items.map(
-                (i) => html`<li>
-                  <a href=${i.path} class=${i.read ? "" : "unread"} @click=${(e: Event) => this.go(i, e)}>
-                    <span class="icon ${i.kind === "alert" ? "alert" : ""}" aria-hidden="true">${i.kind === "alert" ? "!" : i.kind === "mention" ? "@" : (appName(this.localize, i.app)[0] ?? "•").toUpperCase()}</span>
-                    <span class="text"><strong>${this.titleOf(i)}</strong><small>${t(this.localize, `notify.kind.${i.kind}`)} · ${this.detailOf(i)}</small></span>
-                    ${i.read ? nothing : html`<span class="unread-dot" aria-hidden="true"></span>`}
-                  </a>
-                </li>`,
-              )}
-            </ul>`
+          ? html`${today.length
+              ? html`<h3 id="n-today">${t(this.localize, "notify.today")}</h3>
+                  <ul aria-labelledby="n-today">
+                    ${today.map((i) => this.row(i))}
+                  </ul>`
+              : nothing}
+            ${earlier.length
+              ? html`<h3 id="n-earlier">${t(this.localize, "notify.earlier")}</h3>
+                  <ul aria-labelledby="n-earlier">
+                    ${earlier.map((i) => this.row(i))}
+                  </ul>`
+              : nothing}`
           : html`<p class="none">${t(this.localize, "notify.none")}</p>`}
         <footer>
           <span>${l?.quiet.from && l.quiet.to ? t(this.localize, "notify.quiet", { from: l.quiet.from, to: l.quiet.to }) : t(this.localize, "notify.noQuiet")}</span>
