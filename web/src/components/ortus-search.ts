@@ -1,258 +1,284 @@
-// Search and commands (board WebSearch): Ctrl K anywhere in the shell
-// (unless the open app uses it itself). Mail, files, events and people
-// from the one search index, filters as chips, a few commands, and the
-// keyboard to move and open.
+// The command bar (Next UI, ⌘K board): Ctrl K or ⌘K anywhere in the shell
+// (unless the open app uses it itself), or the top bar's button. Actions
+// first (what can be done with what was typed: a call in a room found,
+// a mail or a meeting with a person found, a mail about the words), then
+// what was found across mail, chat, files, people, events, documents and
+// tasks, newest first. ⌘↵ (Ctrl Enter) opens every result on the Search
+// page. The keyboard moves through both lists.
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { LocalizeController } from "@lit-material/core/localize.js";
 import { call } from "../api.js";
 import { t } from "../i18n.js";
+import { LINE_ICONS } from "../icons.js";
 import type { MessageKey } from "../locales/en.js";
+import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 
-interface Hit {
+export interface Hit {
   app: string;
   id: string;
   title: string;
   snippet: string;
-  meta: { path?: string; from?: string; size?: number; mime?: string; start?: number; kind?: string; email?: string };
+  meta: { path?: string; from?: string; size?: number; mime?: string; start?: number; kind?: string; email?: string; due?: number };
   at: number;
 }
 
-interface Command {
+interface Action {
   key: MessageKey;
   args?: Record<string, string>;
+  detail?: string;
+  icon: string;
   path: string;
 }
 
-const GROUPS: { app: string; key: MessageKey }[] = [
-  { app: "mail", key: "search.messages" },
-  { app: "drive", key: "search.files" },
-  { app: "calendar", key: "search.events" },
-  { app: "people", key: "search.people" },
-];
-
-const CHIPS: { app: string | null; key: MessageKey }[] = [
-  { app: null, key: "search.all" },
-  { app: "mail", key: "search.mail" },
-  { app: "drive", key: "search.filesChip" },
-  { app: "calendar", key: "search.eventsChip" },
-];
+/** How many results the bar shows; the rest are on the Search page. */
+const FOUND = 8;
 
 function lang(): string {
   return document.documentElement.lang || "en";
+}
+
+/** Where a result opens. */
+export function pathOf(h: Hit): string {
+  return h.meta.path ?? `/${h.app}`;
+}
+
+/** A chat result's room, from its path. */
+function roomOf(h: Hit): string | undefined {
+  return h.app === "chat" ? (new URLSearchParams(pathOf(h).split("?")[1] ?? "").get("room") ?? undefined) : undefined;
+}
+
+/** The kind's word for a result: a sheet among files, a document. */
+export function kindKey(h: Hit): MessageKey {
+  return `search.kind.${h.app}` as MessageKey;
 }
 
 @customElement("ortus-search")
 export class OrtusSearch extends LitElement {
   static override styles = css`
     dialog {
-      inline-size: min(760px, 94vw);
-      max-block-size: 88vh;
-      margin-block-start: 3vh;
+      inline-size: min(680px, calc(100vw - 32px));
+      max-block-size: calc(100dvh - 160px);
+      margin-block-start: 120px;
       padding: 0;
-      border-radius: 22px;
-      border: 1px solid var(--ortus-line-strong);
-      background: var(--ortus-surface);
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(24, 27, 39, 0.92);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.07),
+        0 30px 80px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(20px);
       color: var(--ortus-text);
       overflow: hidden;
     }
-    dialog::backdrop {
-      background: rgb(0 0 0 / 0.55);
+    dialog[open] {
+      display: flex;
+      flex-direction: column;
     }
-    .box {
-      display: grid;
-      grid-template-rows: auto auto 1fr auto;
-      max-block-size: 88vh;
+    dialog::backdrop {
+      background: rgba(5, 6, 10, 0.55);
+      backdrop-filter: blur(2px);
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      dialog {
+        background: #181b27;
+        backdrop-filter: none;
+      }
+      dialog::backdrop {
+        backdrop-filter: none;
+      }
+    }
+    @media (max-width: 720px) {
+      dialog {
+        margin-block-start: 16px;
+        max-block-size: calc(100dvh - 32px);
+      }
     }
     .q {
       display: flex;
       align-items: center;
-      gap: 14px;
-      padding-block: 18px;
-      padding-inline: 24px;
-      border-block-end: 1px solid var(--ortus-line);
+      gap: 12px;
+      padding-block: 16px;
+      padding-inline: 20px;
+      border-block-end: 1px solid rgba(255, 255, 255, 0.07);
+      color: var(--ortus-text-3);
     }
-    .q input {
+    input {
       flex: 1;
-      border: 0;
+      min-inline-size: 0;
       background: transparent;
-      color: var(--ortus-text);
-      font: inherit;
-      font-size: 18px;
+      border: 0;
       outline: none;
+      color: var(--ortus-text);
+      font: 500 18px var(--ortus-font);
     }
-    /* The field's box shows the focus instead. */
-    .q:focus-within {
-      outline: 2px solid var(--ortus-accent, #8c9eff);
-      outline-offset: -2px;
+    input::placeholder {
+      color: var(--ortus-text-3);
     }
     kbd {
-      padding-block: 2px;
-      padding-inline: 8px;
+      font: 12px var(--ortus-font);
+      color: var(--ortus-text-2);
+      border: 1px solid var(--ortus-line-input);
       border-radius: 6px;
-      border: 1px solid var(--ortus-line-strong);
+      padding: 2px 6px;
+    }
+    .results {
+      flex: 1;
+      overflow: auto;
+      padding-block: 8px 12px;
+      padding-inline: 8px;
+    }
+    h2 {
+      margin: 0;
+      padding-block: 10px 6px;
+      padding-inline: 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ortus-text-3);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 2px;
+    }
+    a {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding-block: 10px;
+      padding-inline: 12px;
+      border-radius: 12px;
+      color: var(--ortus-text);
+      text-decoration: none;
+    }
+    a.action {
+      padding-block: 12px;
+    }
+    a:hover {
+      background: rgba(255, 255, 255, 0.04);
+    }
+    a[aria-current="true"] {
+      background: var(--ortus-accent-soft);
+    }
+    a:focus-visible {
+      outline: 2px solid var(--ortus-accent);
+      outline-offset: -2px;
+    }
+    .icon {
+      inline-size: 32px;
+      block-size: 32px;
+      flex: none;
+      border-radius: 9px;
+      background: #1d2130;
+      color: var(--ortus-accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    a[aria-current="true"] .icon {
+      background: var(--ortus-accent);
+      color: var(--ortus-bg);
+    }
+    .text {
+      flex: 1;
+      min-inline-size: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .text strong {
+      font-size: 15px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .text small,
+    .side {
+      font-size: 13px;
+      color: var(--ortus-text-3);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    a[aria-current="true"] .text small {
+      color: #b8c2e8;
+    }
+    .kind {
+      inline-size: 72px;
+      flex: none;
       font-size: 12px;
       color: var(--ortus-text-2);
     }
-    .chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding-block: 14px;
-      padding-inline: 24px;
-      border-block-end: 1px solid var(--ortus-line);
+    .kind[data-app="mail"],
+    .kind[data-app="calendar"] {
+      color: var(--ortus-accent);
     }
-    .chips button {
-      block-size: 36px;
-      padding-inline: 14px;
-      border-radius: 18px;
-      border: 1px solid var(--ortus-line-strong);
-      background: transparent;
-      color: var(--ortus-text);
-      font: inherit;
-      font-size: 14px;
-      cursor: pointer;
+    .kind[data-app="chat"] {
+      color: var(--ortus-lime);
     }
-    .chips button[aria-pressed="true"] {
-      background: var(--ortus-hover);
-      font-weight: 600;
+    .kind[data-app="drive"],
+    .kind[data-app="docs"] {
+      color: var(--ortus-teal);
     }
-    .results {
-      overflow-y: auto;
-      padding-block: 12px;
-      padding-inline: 12px;
+    .kind[data-app="tasks"] {
+      color: var(--ortus-orange);
     }
-    h2 {
-      margin-block: 12px 8px;
-      margin-inline: 16px;
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--ortus-text-2);
-    }
-    ul {
-      margin: 0;
-      padding: 0;
-      list-style: none;
-      display: grid;
-      gap: 4px;
-    }
-    ul.files {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
-      padding-inline: 4px;
-    }
-    a.row {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      padding-block: 10px;
-      padding-inline: 14px;
-      border-radius: 14px;
-      border: 1px solid transparent;
-      color: inherit;
-      text-decoration: none;
-    }
-    a.row[aria-selected="true"] {
-      border-color: var(--ortus-line-strong);
-      background: var(--ortus-hover);
-    }
-    a.row .text {
-      flex: 1;
-      min-inline-size: 0;
-    }
-    a.row strong {
-      display: block;
-      font-weight: 600;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    a.row small {
-      display: block;
-      color: var(--ortus-text-3);
-      font-size: 13px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    a.row time {
-      color: var(--ortus-text-3);
-      font-size: 13px;
-    }
-    a.file {
-      display: grid;
-      gap: 4px;
-      padding: 16px;
-      border-radius: 14px;
-      border: 1px solid var(--ortus-line);
-      color: inherit;
-      text-decoration: none;
-    }
-    a.file[aria-selected="true"] {
-      border-color: var(--ortus-accent);
-    }
-    a.file strong {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 14px;
-    }
-    a.file small {
-      color: var(--ortus-text-3);
-      font-size: 13px;
-    }
-    .avatar,
-    .day,
-    .go {
+    .side {
+      max-inline-size: 40%;
       flex: none;
-      display: grid;
-      place-items: center;
-      inline-size: 40px;
-      block-size: 40px;
-      border-radius: 12px;
-      font-weight: 700;
-      font-size: 14px;
-    }
-    .avatar {
-      background: #f9b77a;
-      color: #0a0b10;
-    }
-    .day {
-      background: var(--ortus-surface-2);
-      font-size: 11px;
-      line-height: 1.1;
-      text-align: center;
-    }
-    .go {
-      border: 1px solid var(--ortus-line-strong);
     }
     mark {
-      background: color-mix(in srgb, var(--ortus-accent) 30%, transparent);
-      color: inherit;
+      background: rgba(79, 209, 197, 0.2);
+      color: var(--ortus-text);
       border-radius: 3px;
     }
     footer {
       display: flex;
-      gap: 20px;
-      padding-block: 12px;
-      padding-inline: 24px;
-      border-block-start: 1px solid var(--ortus-line);
-      font-size: 13px;
+      flex-wrap: wrap;
+      gap: 16px;
+      padding-block: 10px;
+      padding-inline: 20px;
+      border-block-start: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 12px;
       color: var(--ortus-text-3);
     }
-    footer .count {
+    footer kbd {
+      border: 0;
+      padding: 0;
+    }
+    footer a.all {
+      display: inline;
+      padding: 0;
+      border-radius: 4px;
+      color: var(--ortus-text-2);
+    }
+    footer .scope {
       margin-inline-start: auto;
     }
     .none {
-      padding: 24px;
+      margin: 0;
+      padding-block: 16px;
+      padding-inline: 12px;
       color: var(--ortus-text-3);
+      font-size: 14px;
+    }
+    @media (max-width: 720px) {
+      .kind,
+      .side,
+      footer .scope {
+        display: none;
+      }
     }
   `;
 
   private readonly localize = new LocalizeController(this);
   @state() private text = "";
-  @state() private app: string | null = null;
   @state() private hits: Hit[] = [];
+  @state() private searched = false;
   @state() private at = 0;
   @state() private words: string[] = [];
   @query("dialog") private dialog!: HTMLDialogElement;
@@ -280,7 +306,7 @@ export class OrtusSearch extends LitElement {
     });
   };
 
-  /** Opens the search (also from a button). */
+  /** Opens the command bar (also from the top bar's button). */
   show(): void {
     if (this.dialog.open) return;
     this.dialog.showModal();
@@ -299,40 +325,65 @@ export class OrtusSearch extends LitElement {
     if (!q) {
       this.hits = [];
       this.words = [];
+      this.searched = false;
       return;
     }
     try {
-      const r = await call<{ results: Hit[]; words: string[] }>("GET", `/search?q=${encodeURIComponent(q)}${this.app ? `&app=${this.app}` : ""}&limit=40`);
+      const r = await call<{ results: Hit[]; words: string[] }>("GET", `/search?q=${encodeURIComponent(q)}&limit=24`);
       if (ticket !== this.asked) return;
       this.hits = r.results;
       this.words = r.words ?? [];
-      this.at = 0;
     } catch {
       if (ticket === this.asked) this.hits = [];
     }
+    if (ticket === this.asked) {
+      this.searched = true;
+      this.at = 0;
+    }
   }
 
-  private commands(): Command[] {
-    const from = /from:(\S+)/i.exec(this.text)?.[1];
-    const name = from ? from.charAt(0).toUpperCase() + from.slice(1) : "";
-    const out: Command[] = [];
-    if (name) out.push({ key: "search.bookWith", args: { name }, path: "/calendar" });
-    const plain = this.text.replace(/\S+:\S+/g, "").trim();
-    out.push({ key: "search.writeAbout", args: { what: plain || this.text.trim() }, path: `/mail/compose?subject=${encodeURIComponent(plain)}` });
-    return this.text.trim() ? out : [];
+  /** What can be done with what was typed and found, best first. */
+  private actions(): Action[] {
+    const q = this.text.trim();
+    if (!q) return [];
+    const out: Action[] = [];
+    const seen = new Set<string>();
+    for (const h of this.hits) {
+      const room = roomOf(h);
+      if (room && h.title && !seen.has(`room:${room}`)) {
+        seen.add(`room:${room}`);
+        out.push({ key: "search.callIn", args: { room: h.title }, icon: "calls", path: `/calls?room=${encodeURIComponent(room)}` });
+        out.push({ key: "search.openRoom", args: { room: h.title }, icon: "chat", path: `/chat?room=${encodeURIComponent(room)}` });
+      }
+      if (h.app === "people" && h.meta.email && !seen.has(`person:${h.meta.email}`)) {
+        seen.add(`person:${h.meta.email}`);
+        out.push({ key: "search.writeTo", args: { name: h.title }, icon: "mail", path: `/mail/compose?to=${encodeURIComponent(h.meta.email)}` });
+        out.push({ key: "search.bookWith", args: { name: h.title }, icon: "calendar", path: `/calendar?new=1&with=${encodeURIComponent(h.meta.email)}` });
+      }
+    }
+    const from = /from:(\S+)/i.exec(q)?.[1];
+    if (from && !out.some((a) => a.key === "search.bookWith")) {
+      out.push({ key: "search.bookWith", args: { name: from.charAt(0).toUpperCase() + from.slice(1) }, icon: "calendar", path: "/calendar" });
+    }
+    const plain = q.replace(/\S+:\S+/g, "").trim();
+    out.push({ key: "search.writeAbout", args: { what: plain || q }, icon: "mail", path: `/mail/compose?subject=${encodeURIComponent(plain)}` });
+    return out.slice(0, 4);
+  }
+
+  private everything(): string {
+    return `/search?q=${encodeURIComponent(this.text.trim())}`;
   }
 
   /** Everything the keyboard moves through, in order. */
-  private targets(): { path: string }[] {
-    const grouped = GROUPS.flatMap((g) => this.hits.filter((h) => h.app === g.app));
-    return [...grouped.map((h) => ({ path: h.meta.path ?? `/${h.app}` })), ...this.commands()];
+  private targets(): string[] {
+    return [...this.actions().map((a) => a.path), ...this.hits.slice(0, FOUND).map(pathOf)];
   }
 
   private go(path: string): void {
     this.dialog.close();
     const app = (p: string) => p.split(/[/?#]/)[1] ?? "";
     // Within the open app it moves itself; another app is a new page.
-    if (app(path) !== app(location.pathname)) {
+    if (app(path) !== app(location.pathname) || app(path) === "search") {
       location.assign(path);
       return;
     }
@@ -354,8 +405,12 @@ export class OrtusSearch extends LitElement {
       this.dialog.close();
     } else if (e.key === "Enter") {
       e.preventDefault();
+      if ((e.metaKey || e.ctrlKey) && this.text.trim()) {
+        this.go(this.everything());
+        return;
+      }
       const target = all[this.at];
-      if (target) this.go(target.path);
+      if (target) this.go(target);
     }
   }
 
@@ -366,85 +421,74 @@ export class OrtusSearch extends LitElement {
     return text.split(pattern).map((part, i) => (i % 2 ? html`<mark>${part}</mark>` : part));
   }
 
-  private toggle(filter: string): void {
-    this.text = this.text.includes(filter) ? this.text.replace(filter, "").replace(/\s+/g, " ").trim() : `${this.text.trim()} ${filter}`.trim();
-    this.ask();
+  private side(h: Hit): string {
+    const d = new Date(h.at);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const when = !h.at
+      ? ""
+      : h.at >= today.getTime()
+        ? new Intl.DateTimeFormat(lang(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)
+        : new Intl.DateTimeFormat(lang(), { day: "numeric", month: "short" }).format(d);
+    if (h.app === "people") return h.meta.email ?? "";
+    return [h.meta.from, when].filter(Boolean).join(" · ");
   }
 
   override render() {
+    const actions = this.actions();
+    const found = this.hits.slice(0, FOUND);
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     let index = -1;
     const next = () => ++index;
-    const time = (ms: number) => {
-      const d = new Date(ms);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      if (ms >= today.getTime()) return t(this.localize, "search.today");
-      return new Intl.DateTimeFormat(lang(), ms >= today.getTime() - 6 * 86_400_000 ? { weekday: "short" } : { day: "numeric", month: "short" }).format(d);
-    };
-    const from = /from:\S+/i.exec(this.text)?.[0];
-    const commands = this.commands();
-    const groups = GROUPS.map((g) => ({ ...g, hits: this.hits.filter((h) => h.app === g.app) })).filter((g) => g.hits.length);
+    const icon = (id: string) => html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${unsafeSVG(LINE_ICONS[id] ?? "")}</svg>`;
     return html`<dialog aria-label=${t(this.localize, "search.title")} @close=${() => (this.at = 0)}>
-      <div class="box">
-        <div class="q">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-          <input type="search" .value=${this.text} placeholder=${t(this.localize, "search.placeholder")} aria-label=${t(this.localize, "search.title")} @input=${(e: Event) => ((this.text = (e.target as HTMLInputElement).value), this.ask())} @keydown=${this.onInputKey} />
-          <kbd>esc</kbd>
-        </div>
-        <div class="chips" role="group" aria-label=${t(this.localize, "search.filters")}>
-          ${CHIPS.map((c) => html`<button aria-pressed=${this.app === c.app ? "true" : "false"} @click=${() => ((this.app = c.app), this.ask())}>${t(this.localize, c.key)}</button>`)}
-          ${from ? html`<button aria-pressed="true" @click=${() => this.toggle(from)}>${from}</button>` : nothing}
-          <button aria-pressed=${/has:attachment/i.test(this.text) ? "true" : "false"} @click=${() => this.toggle("has:attachment")}>has:attachment</button>
-        </div>
-        <div class="results">
-          ${!this.text.trim()
-            ? html`<p class="none">${t(this.localize, "search.hint")}</p>`
-            : !this.hits.length
-              ? html`<p class="none" role="status">${t(this.localize, "search.nothing")}</p>`
-              : nothing}
-          ${groups.map((g) =>
-            g.app === "drive"
-              ? html`<h2>${t(this.localize, g.key)}</h2>
-                  <ul class="files" aria-label=${t(this.localize, g.key)}>
-                    ${g.hits.map((h) => {
-                      const i = next();
-                      return html`<li><a class="file" href=${h.meta.path ?? "/drive"} aria-selected=${i === this.at ? "true" : "false"} @click=${(e: Event) => (e.preventDefault(), this.go(h.meta.path ?? "/drive"))}><strong>${this.marked(h.title)}</strong><small>${(h.title.split(".").pop() ?? "").toUpperCase()} · ${time(h.at)}</small></a></li>`;
-                    })}
-                  </ul>`
-              : html`<h2>${t(this.localize, g.key)}${g.app === "mail" ? html` · ${t(this.localize, "search.countOf", { shown: Math.min(g.hits.length, 10), count: g.hits.length })}` : nothing}</h2>
-                  <ul aria-label=${t(this.localize, g.key)}>
-                    ${g.hits.slice(0, 10).map((h) => {
-                      const i = next();
-                      const lead =
-                        g.app === "calendar" && h.meta.start
-                          ? html`<span class="day" aria-hidden="true">${new Intl.DateTimeFormat(lang(), { weekday: "short" }).format(new Date(h.meta.start))}<br />${new Date(h.meta.start).getDate()}</span>`
-                          : html`<span class="avatar" aria-hidden="true">${(h.meta.from ?? h.title).split(/\s+/).map((w) => w[0] ?? "").slice(0, 2).join("").toUpperCase()}</span>`;
-                      return html`<li>
-                        <a class="row" href=${h.meta.path ?? `/${h.app}`} aria-selected=${i === this.at ? "true" : "false"} @click=${(e: Event) => (e.preventDefault(), this.go(h.meta.path ?? `/${h.app}`))}>
-                          ${lead}
-                          <span class="text"><strong>${this.marked(h.title)}</strong><small>${h.meta.from ? html`${this.marked(h.meta.from)} · ` : nothing}${this.marked(h.snippet)}</small></span>
-                          ${g.app === "mail" ? html`<time>${time(h.at)}</time>` : nothing}
-                        </a>
-                      </li>`;
-                    })}
-                  </ul>`,
-          )}
-          ${commands.length
-            ? html`<h2>${t(this.localize, "search.commands")}</h2>
-                <ul aria-label=${t(this.localize, "search.commands")}>
-                  ${commands.map((c) => {
-                    const i = next();
-                    return html`<li><a class="row" href=${c.path} aria-selected=${i === this.at ? "true" : "false"} @click=${(e: Event) => (e.preventDefault(), this.go(c.path))}><span class="go" aria-hidden="true">›</span><span class="text"><strong>${t(this.localize, c.key, c.args)}</strong></span></a></li>`;
-                  })}
-                </ul>`
-            : nothing}
-        </div>
-        <footer>
-          <span>${t(this.localize, "search.move")}</span>
-          <span>${t(this.localize, "search.open")}</span>
-          <span class="count" role="status">${this.text.trim() ? t(this.localize, "search.results", { count: this.hits.length }) : ""}</span>
-        </footer>
+      <div class="q">
+        ${icon("search")}
+        <input type="search" .value=${this.text} placeholder=${t(this.localize, "search.placeholder")} aria-label=${t(this.localize, "search.title")} @input=${(e: Event) => ((this.text = (e.target as HTMLInputElement).value), this.ask())} @keydown=${this.onInputKey} />
+        <kbd>esc</kbd>
       </div>
+      <div class="results">
+        ${!this.text.trim() ? html`<p class="none">${t(this.localize, "search.hint")}</p>` : nothing}
+        ${actions.length
+          ? html`<h2 id="actions">${t(this.localize, "search.actions")}</h2>
+              <ul aria-labelledby="actions">
+                ${actions.map((a) => {
+                  const i = next();
+                  return html`<li>
+                    <a class="action" href=${a.path} aria-current=${i === this.at ? "true" : "false"} @click=${(e: Event) => (e.preventDefault(), this.go(a.path))}>
+                      <span class="icon">${icon(a.icon)}</span>
+                      <span class="text"><strong>${t(this.localize, a.key, a.args)}</strong></span>
+                      ${i === this.at ? html`<kbd aria-hidden="true">↵</kbd>` : nothing}
+                    </a>
+                  </li>`;
+                })}
+              </ul>`
+          : nothing}
+        ${this.text.trim() && this.searched && !found.length ? html`<p class="none" role="status">${t(this.localize, "search.nothing")}</p>` : nothing}
+        ${found.length
+          ? html`<h2 id="found">${t(this.localize, "search.found")}</h2>
+              <ul aria-labelledby="found">
+                ${found.map((h) => {
+                  const i = next();
+                  return html`<li>
+                    <a href=${pathOf(h)} aria-current=${i === this.at ? "true" : "false"} @click=${(e: Event) => (e.preventDefault(), this.go(pathOf(h)))}>
+                      <span class="kind" data-app=${h.app}>${t(this.localize, kindKey(h))}</span>
+                      <span class="text"><strong>${this.marked(h.title || h.snippet)}</strong>${h.title && h.snippet ? html`<small>${this.marked(h.snippet)}</small>` : nothing}</span>
+                      <span class="side">${this.side(h)}</span>
+                    </a>
+                  </li>`;
+                })}
+              </ul>`
+          : nothing}
+      </div>
+      <footer>
+        <span>${t(this.localize, "search.move")}</span>
+        <span>${t(this.localize, "search.open")}</span>
+        ${this.text.trim()
+          ? html`<a class="all" href=${this.everything()} @click=${(e: Event) => (e.preventDefault(), this.go(this.everything()))}><kbd>${mac ? "⌘↵" : "Ctrl ↵"}</kbd> ${t(this.localize, "search.allHint")}</a>`
+          : nothing}
+        <span class="scope">${t(this.localize, "search.scope")}</span>
+      </footer>
     </dialog>`;
   }
 }

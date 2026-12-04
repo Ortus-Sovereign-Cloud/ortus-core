@@ -9,6 +9,7 @@ import type { MessageKey } from "../locales/en.js";
 import "./ortus-app-switcher.js";
 import "./ortus-admin.js";
 import "./ortus-search.js";
+import "./ortus-search-page.js";
 import "./ortus-settings.js";
 import "./ortus-welcome.js";
 import "./ortus-security.js";
@@ -566,7 +567,9 @@ export class OrtusShell extends LitElement {
         ? t(this.localize, "account.settings")
         : path === "/apps"
           ? t(this.localize, "shell.allApps")
-          : "";
+          : path === "/search"
+            ? t(this.localize, "search.title")
+            : "";
     document.title = name ? `${name} · Ortus` : "Ortus";
   }
 
@@ -725,6 +728,9 @@ export class OrtusShell extends LitElement {
     const path = location.pathname;
     if (path === "/settings/security") {
       return html`<ortus-security></ortus-security>`;
+    }
+    if (path === "/search") {
+      return html`<ortus-search-page></ortus-search-page>`;
     }
     if (path === "/settings") {
       return html`<ortus-settings .me=${this.me}></ortus-settings>`;

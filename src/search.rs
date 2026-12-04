@@ -279,6 +279,8 @@ pub struct Query {
     pub from: Option<String>,
     pub attachment: bool,
     pub app: Option<String>,
+    /// Only items from this time on (ms), for "past week".
+    pub since: Option<i64>,
 }
 
 impl Query {
@@ -358,6 +360,10 @@ pub async fn find(
     if let Some(app) = &query.app {
         params.push(app.as_str().into());
         filters.push_str(&format!(" AND s.app = ${}", params.len()));
+    }
+    if let Some(since) = query.since {
+        params.push(since.into());
+        filters.push_str(&format!(" AND s.at >= ${}", params.len()));
     }
     let sql = if query.words.is_empty() {
         format!("SELECT s.app, s.id, s.owner, s.title, s.body, s.meta, s.at FROM core_search s WHERE {filters} ORDER BY s.at DESC LIMIT {}", limit * 4)
@@ -453,6 +459,9 @@ pub async fn search(
     Ok(out)
 }
 
+/// How many results the search page counts at most (then "500+").
+const COUNTED: i64 = 500;
+
 async fn route(request: &Request, instance: &Arc<Instance>) -> Result<Response, ApiError> {
     let me = crate::auth::current(request, instance)
         .await
@@ -483,9 +492,33 @@ async fn route(request: &Request, instance: &Arc<Instance>) -> Result<Response, 
         .and_then(|l| l.parse().ok())
         .unwrap_or(30i64)
         .clamp(1, 100);
-    let hits = search(instance, &me.user.id, &query, limit).await?;
-    let results: Vec<Value> = hits.iter().map(|h| json!({"app": h.app, "id": h.id, "title": h.title, "snippet": h.snippet, "meta": h.meta, "at": h.at, "mine": h.owner == me.user.id})).collect();
-    Ok(ok(&json!({ "results": results, "words": query.words })))
+    query.since = param("since").and_then(|v| v.parse().ok());
+    // "Show all": the next page of one kind.
+    let offset = param("offset")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0i64)
+        .clamp(0, COUNTED - 1);
+    let hits = search(instance, &me.user.id, &query, offset + limit).await?;
+    let results: Vec<Value> = hits.iter().skip(offset as usize).map(|h| json!({"app": h.app, "id": h.id, "title": h.title, "snippet": h.snippet, "meta": h.meta, "at": h.at, "mine": h.owner == me.user.id})).collect();
+    let mut answer = json!({ "results": results, "words": query.words });
+    // The search page's tabs: how many of each kind (at most COUNTED).
+    if param("counts").as_deref() == Some("1") {
+        let every = Query {
+            app: None,
+            since: query.since,
+            ..Query::parse(&text)
+        };
+        let mut counts = serde_json::Map::new();
+        let found = search(instance, &me.user.id, &every, COUNTED).await?;
+        for h in &found {
+            let n = counts.get(&h.app).and_then(Value::as_i64).unwrap_or(0);
+            counts.insert(h.app.clone(), json!(n + 1));
+        }
+        answer["counts"] = Value::Object(counts);
+        answer["total"] = json!(found.len());
+        answer["more"] = json!(found.len() as i64 >= COUNTED);
+    }
+    Ok(ok(&answer))
 }
 
 fn h_search(
@@ -503,7 +536,7 @@ pub fn routes() -> Vec<Route> {
         path: "/search",
         id: "search",
         tag: "search",
-        summary: "Search one's mail, files, events and people: ?q= (words, from:name, has:attachment, in:app), ?app=, ?limit=.",
+        summary: "Search one's mail, chat, files, events and people: ?q= (words, from:name, has:attachment, in:app), ?app=, ?since= (ms), ?offset=, ?limit=; ?counts=1 adds counts per app, total and more (over 500).",
         access: Access::Signed,
         response: || json!({"type": "object"}),
         handler: h_search,

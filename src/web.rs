@@ -43,6 +43,8 @@ pub const SCREENS: &[&str] = &[
     // The phone's way into a web page (auth::web_ticket).
     "/session/web",
     "/apps",
+    // Every result for a search (the command bar's Ctrl Enter).
+    "/search",
     "/settings",
     "/admin",
 ];

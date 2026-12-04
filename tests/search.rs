@@ -70,7 +70,7 @@ fn words(hits: &[search::Hit]) -> Vec<String> {
 
 fn searching(store: Arc<dyn AsyncStore>) {
     let instance = testing_store::instance(Arc::clone(&store), vec![Arc::new(Files)]);
-    signed_in(&instance, "olena@ministry.example", Role::Member);
+    let token = signed_in(&instance, "olena@ministry.example", Role::Member);
     signed_in(&instance, "marek@ministry.example", Role::Member);
     let id = |e: &str| {
         block_on(ortus_core::auth::accounts::by_email(store.as_ref(), e))
@@ -196,6 +196,35 @@ fn searching(store: Arc<dyn AsyncStore>) {
     // A result has a snippet around the word.
     let hit = find(&olena, "clause").remove(0);
     assert!(hit.snippet.contains("clause 4"), "{}", hit.snippet);
+    // Since a time (the search page's "past week").
+    let mut recent = Query::parse("gauge");
+    recent.since = Some(3);
+    assert_eq!(
+        vec!["m1", "private-1", "shared-1"],
+        words(&block_on(search::search(&instance, &olena, &recent, 30)).unwrap())
+    );
+    // Through the API: counts per kind for the tabs, and a page at a time.
+    let client =
+        rust_web_server::test_client::TestClient::new(ortus_core::app(Arc::clone(&instance)));
+    let get = |path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            client
+                .get(path)
+                .header("Authorization", &format!("Bearer {token}"))
+                .send()
+                .body_text(),
+        )
+        .unwrap()
+    };
+    let all = get("/api/v1/search?q=gauge&counts=1&limit=1");
+    assert_eq!(json!({"mail": 2, "drive": 2}), all["counts"], "{all}");
+    assert_eq!(json!(4), all["total"]);
+    assert_eq!(1, all["results"].as_array().unwrap().len());
+    let second = get("/api/v1/search?q=gauge&app=mail&offset=1&limit=5");
+    assert_eq!(json!("m2"), second["results"][0]["id"], "{second}");
+    assert_eq!(1, second["results"].as_array().unwrap().len());
+    let week = get("/api/v1/search?q=gauge&counts=1&since=3");
+    assert_eq!(json!({"mail": 1, "drive": 2}), week["counts"], "{week}");
     // Removed and replaced.
     let mut tx = block_on(s.begin()).unwrap();
     block_on(search::remove_in(tx.as_mut(), s.engine(), "mail", "m2")).unwrap();

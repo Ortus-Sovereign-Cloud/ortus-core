@@ -4195,7 +4195,7 @@
             "session": []
           }
         ],
-        "summary": "Search one's mail, files, events and people: ?q= (words, from:name, has:attachment, in:app), ?app=, ?limit=.",
+        "summary": "Search one's mail, chat, files, events and people: ?q= (words, from:name, has:attachment, in:app), ?app=, ?since= (ms), ?offset=, ?limit=; ?counts=1 adds counts per app, total and more (over 500).",
         "tags": [
           "search"
         ]
