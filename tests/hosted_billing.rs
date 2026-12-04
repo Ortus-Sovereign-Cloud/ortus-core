@@ -51,9 +51,16 @@ fn fake_stripe() -> (u16, Arc<Mutex<Vec<String>>>) {
             let first = text.lines().next().unwrap_or_default().to_string();
             log.lock().unwrap().push(text.clone());
             let answer = if first.starts_with("GET /v1/prices") && first.contains("storage") {
-                json!({"data": [{"id": "price_storage_50"}]})
+                json!({"data": [{"id": "price_storage_50", "unit_amount": 500, "currency": "eur", "tax_behavior": "exclusive"}]})
+            } else if first.starts_with("GET /v1/prices") && first.contains("yearly") {
+                json!({"data": [{"id": "price_team_year", "unit_amount": 6000, "currency": "eur", "tax_behavior": "exclusive"}]})
             } else if first.starts_with("GET /v1/prices") {
-                json!({"data": [{"id": "price_team_month"}]})
+                json!({"data": [{"id": "price_team_month", "unit_amount": 600, "currency": "eur", "tax_behavior": "exclusive"}]})
+            } else if first.starts_with("GET /v1/invoices") {
+                json!({"data": [
+                    {"created": 1_796_000_000, "total": 110_700, "currency": "eur", "status": "paid", "invoice_pdf": "https://pay.stripe.test/i/1.pdf", "lines": {"data": [{"description": "15 × Ortus Team (yearly)"}]}},
+                    {"created": 1_795_000_000, "total": 0, "currency": "eur", "status": "draft", "lines": {"data": []}}
+                ]})
             } else if first.starts_with("POST /v1/checkout/sessions") {
                 json!({"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"})
             } else if first.starts_with("GET /v1/subscriptions/sub_fresh") {
@@ -523,6 +530,37 @@ fn an_owner_buys_team_and_stripes_events_set_the_plan() {
             .iter()
             .any(|r| r.starts_with("DELETE /v1/subscriptions/sub_fresh ")),
         "cancelled at Stripe"
+    );
+
+    // Prices as Stripe has them, and the invoices (drafts left out).
+    let prices = json_of(&owner_call(
+        "GET",
+        &owner,
+        "/api/v1/workspace/billing/prices",
+        "",
+    ));
+    assert_eq!(json!(600), prices["team_month"]["amount"], "{prices}");
+    assert_eq!(json!(6000), prices["team_year"]["amount"]);
+    assert_eq!(json!(500), prices["storage_month"]["amount"]);
+    let invoices = json_of(&owner_call(
+        "GET",
+        &owner,
+        "/api/v1/workspace/billing/invoices",
+        "",
+    ));
+    assert_eq!(
+        1,
+        invoices["invoices"].as_array().unwrap().len(),
+        "{invoices}"
+    );
+    assert_eq!(
+        json!("https://pay.stripe.test/i/1.pdf"),
+        invoices["invoices"][0]["pdf"]
+    );
+    assert_eq!(json!(1_796_000_000_000i64), invoices["invoices"][0]["at"]);
+    assert_eq!(
+        403,
+        owner_call("GET", &member, "/api/v1/workspace/billing/invoices", "").status()
     );
 
     drop(alpha);

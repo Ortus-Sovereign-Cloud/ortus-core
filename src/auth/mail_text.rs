@@ -42,6 +42,31 @@ pub fn signup_code(language: &str, code: &str, site: &str) -> (String, String) {
     )
 }
 
+/// The workspaces an address made (hosted Ortus's "Find your
+/// workspace"): their addresses, one per line; none said so.
+pub fn your_workspaces(language: &str, urls: &[String], site: &str) -> (String, String) {
+    let list = urls
+        .iter()
+        .map(|u| format!("    {u}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (subject, found, none) = match language {
+        "pl" => ("Twoje przestrzenie Ortus", "Przestrzenie robocze Ortus założone z tego adresu:\n\n{list}\n\nZaloguj się tam swoim kluczem dostępu.", "Z tego adresu nie założono żadnej przestrzeni Ortus ({site}). Jeśli należysz do zespołu, zapytaj kogoś z niego o adres przestrzeni."),
+        "uk" => ("Ваші робочі простори Ortus", "Робочі простори Ortus, створені з цієї адреси:\n\n{list}\n\nУвійдіть там своїм ключем доступу.", "З цієї адреси не створено жодного простору Ortus ({site}). Якщо ви в команді, запитайте в колег адресу простору."),
+        "de" => ("Ihre Ortus-Arbeitsbereiche", "Mit dieser Adresse erstellte Ortus-Arbeitsbereiche:\n\n{list}\n\nMelden Sie sich dort mit Ihrem Passkey an.", "Mit dieser Adresse wurde kein Ortus-Arbeitsbereich erstellt ({site}). Wenn Sie zu einem Team gehören, fragen Sie dort nach der Adresse."),
+        "fr" => ("Vos espaces Ortus", "Espaces de travail Ortus créés avec cette adresse :\n\n{list}\n\nConnectez-vous-y avec votre clé d’accès.", "Aucun espace Ortus n’a été créé avec cette adresse ({site}). Si vous faites partie d’une équipe, demandez-lui l’adresse de son espace."),
+        "es" => ("Sus espacios de Ortus", "Espacios de trabajo de Ortus creados con esta dirección:\n\n{list}\n\nEntre allí con su llave de acceso.", "Con esta dirección no se creó ningún espacio de Ortus ({site}). Si forma parte de un equipo, pídale la dirección de su espacio."),
+        "it" => ("I Suoi spazi Ortus", "Spazi di lavoro Ortus creati con questo indirizzo:\n\n{list}\n\nAcceda lì con la Sua passkey.", "Con questo indirizzo non è stato creato alcuno spazio Ortus ({site}). Se fa parte di un team, chieda loro l’indirizzo dello spazio."),
+        "ar" => ("مساحات عملك في Ortus", "مساحات عمل Ortus التي أُنشئت بهذا العنوان:\n\n{list}\n\nسجّل الدخول هناك بمفتاح المرور.", "لم تُنشأ أي مساحة Ortus بهذا العنوان ({site}). إن كنت ضمن فريق فاسألهم عن عنوان مساحتهم."),
+        _ => ("Your Ortus workspaces", "Ortus workspaces made with this address:\n\n{list}\n\nSign in there with your passkey.", "No Ortus workspace was made with this address ({site}). If you are in a team, ask them for their workspace's address."),
+    };
+    let body = if urls.is_empty() { none } else { found };
+    (
+        subject.to_string(),
+        body.replace("{list}", &list).replace("{site}", site),
+    )
+}
+
 /// A line for a sign-up message: where to look if it went astray, and
 /// how to make the next ones arrive.
 pub fn spam_note(language: &str) -> &'static str {

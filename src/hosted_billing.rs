@@ -471,6 +471,75 @@ async fn owner_call(
             paid_or_pending(&changed)?;
             Ok(ok(&json!({ "blocks": input.blocks })))
         }
+        ("GET", "/prices") => {
+            // What a seat and a block of storage cost, as Stripe has them.
+            let stripe = stripe(workspaces).ok_or_else(off)?;
+            let mut out = serde_json::Map::new();
+            for (name, key) in [
+                ("team_month", "ortus_team_monthly"),
+                ("team_year", "ortus_team_yearly"),
+                ("storage_month", STORAGE_PRICE),
+            ] {
+                let found = stripe
+                    .call(
+                        "GET",
+                        "/v1/prices",
+                        &[
+                            ("lookup_keys[]".into(), key.into()),
+                            ("active".into(), "true".into()),
+                        ],
+                    )
+                    .await?;
+                let price = &found["data"][0];
+                if price.is_object() {
+                    out.insert(
+                        name.into(),
+                        json!({
+                            "amount": price["unit_amount"],
+                            "currency": price["currency"],
+                            "tax": price["tax_behavior"],
+                        }),
+                    );
+                }
+            }
+            Ok(ok(&Value::Object(out)))
+        }
+        ("GET", "/invoices") => {
+            // The last invoices with their PDFs; none before the first buy.
+            let customer = directory
+                .billing(&id)
+                .await
+                .map_err(internal)?
+                .and_then(|b| b.customer);
+            let Some(customer) = customer else {
+                return Ok(ok(&json!({ "invoices": [] })));
+            };
+            let stripe = stripe(workspaces).ok_or_else(off)?;
+            let found = stripe
+                .call(
+                    "GET",
+                    "/v1/invoices",
+                    &[("customer".into(), customer), ("limit".into(), "12".into())],
+                )
+                .await?;
+            let invoices: Vec<Value> = found["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|i| i["status"] != "draft")
+                .map(|i| {
+                    json!({
+                        "at": i["created"].as_i64().map(|t| t * 1000),
+                        "for": i["lines"]["data"][0]["description"],
+                        "amount": i["total"],
+                        "currency": i["currency"],
+                        "status": i["status"],
+                        "pdf": i["invoice_pdf"],
+                    })
+                })
+                .collect();
+            Ok(ok(&json!({ "invoices": invoices })))
+        }
         ("POST", "/portal") => {
             let stripe = stripe(workspaces).ok_or_else(off)?;
             let customer = directory

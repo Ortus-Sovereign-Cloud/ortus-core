@@ -257,6 +257,7 @@ pub async fn answer(
         ("POST", "/api/v1/hosted/challenge") => challenge(workspaces, request, connection).await,
         ("POST", "/api/v1/hosted/signup") => sign_up(workspaces, request, connection).await,
         ("POST", "/api/v1/hosted/signup/verify") => verify(workspaces, request).await,
+        ("POST", "/api/v1/hosted/find") => find(workspaces, request, connection).await,
         _ => Err(ApiError::not_found("There is nothing here.")),
     };
     match result {
@@ -537,6 +538,72 @@ async fn sign_up(
     Ok(ok(
         &json!({ "ticket": ticket, "expires_at": now + CODE_MS }),
     ))
+}
+
+#[derive(Deserialize)]
+struct Find {
+    email: String,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+/// "Find your workspace": a mail to the address listing the workspaces it
+/// made. The answer is the same whether there are any, so it tells no one
+/// else which addresses have workspaces.
+async fn find(
+    workspaces: &Workspaces,
+    request: &Request,
+    connection: &ConnectionInfo,
+) -> Result<Response, ApiError> {
+    let input: Find = crate::api::body(request)?;
+    let email = input.email.trim().to_ascii_lowercase();
+    if !(3..=254).contains(&email.len())
+        || !email.contains('@')
+        || email.contains(char::is_whitespace)
+    {
+        return Err(error(400, "bad_email", "Give an email address."));
+    }
+    let store = workspaces.directory().store();
+    let now = now_ms();
+    let client =
+        crate::auth::client_address(request, connection, &workspaces.base().trusted_proxies);
+    take(
+        store,
+        &[
+            (format!("find-ip:{}", network(&client)), HOUR, 10),
+            (format!("find-email:{email}"), DAY, 3),
+        ],
+        now,
+    )
+    .await?;
+    let Some(outgoing) = workspaces.base().outgoing_mail.clone() else {
+        return Err(error(
+            503,
+            "signup_mail_off",
+            "Sign-up mail is not set up on this installation.",
+        ));
+    };
+    let settings = workspaces.settings();
+    let urls: Vec<String> = workspaces
+        .directory()
+        .made_by(&email)
+        .await
+        .map_err(|_| ApiError::internal())?
+        .into_iter()
+        .map(|name| format!("{}://{name}.{}", settings.scheme, settings.domain))
+        .collect();
+    let language = crate::auth::mail_text::language(input.language.as_deref());
+    let site = format!("{}://app.{}", settings.scheme, settings.domain);
+    let (subject, text) = crate::auth::mail_text::your_workspaces(language, &urls, &site);
+    let message = crate::mail_out::Outgoing {
+        to: email.clone(),
+        subject,
+        text: format!("{text}\n\n{}", crate::auth::mail_text::spam_note(language)),
+    };
+    if let Err(e) = crate::mail_out::send(&outgoing, &message).await {
+        eprintln!("ortus: hosted: finding workspaces for {email}: {e}");
+    }
+    Ok(ok(&json!({ "sent": true })))
 }
 
 fn six_digits() -> String {

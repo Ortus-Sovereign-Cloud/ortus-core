@@ -684,6 +684,22 @@ impl Directory {
             .map_err(|e| e.to_string())
     }
 
+    /// The active workspaces whose contact is `email` (the address that
+    /// made them), by name.
+    pub async fn made_by(&self, email: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .store
+            .query(
+                "SELECT name FROM hosted_workspaces WHERE lower(contact) = $1 AND state = 'active' ORDER BY name LIMIT 20",
+                &[email.to_ascii_lowercase().into()],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter_map(|r| r.text(0).map(str::to_string))
+            .collect())
+    }
+
     /// The workspace named `name`.
     pub async fn by_name(&self, name: &str) -> Result<Option<Workspace>, String> {
         let rows = self

@@ -346,6 +346,23 @@ fn a_person_signs_up_for_a_workspace_and_lands_in_it() {
         &form(&solved(&client), "one-more"),
     );
     assert_eq!(429, r.status(), "{}", r.body_text());
+
+    // Find your workspace: a mail to the address with the workspaces it
+    // made; another address gets a mail saying none; the answer is the same.
+    let r = post(
+        &client,
+        "/api/v1/hosted/find",
+        &json!({"email": me, "language": "en"}),
+    );
+    assert_eq!(200, r.status(), "{}", r.body_text());
+    let (subject, text) = last_mail(&api, &me);
+    assert_eq!("Your Ortus workspaces", subject);
+    assert!(text.contains("http://acme-flood.ortus.test"), "{text}");
+    let stranger = format!("nobody-{}@outside.example", ortus_core::auth::random_hex(4));
+    let r = post(&client, "/api/v1/hosted/find", &json!({"email": stranger}));
+    assert_eq!(200, r.status());
+    let (_, text) = last_mail(&api, &stranger);
+    assert!(text.contains("No Ortus workspace"), "{text}");
     std::fs::remove_dir_all(&root).ok();
 }
 
