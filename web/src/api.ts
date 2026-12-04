@@ -141,6 +141,8 @@ export async function newRecoveryKit(): Promise<string[]> {
 }
 
 export interface Site {
+  /** The organisation's name, shown at the top of every screen. */
+  name: string;
   website: boolean;
   signup_open: boolean;
   account_days: number | null;

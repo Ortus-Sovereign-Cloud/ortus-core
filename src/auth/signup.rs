@@ -342,6 +342,8 @@ async fn verify(
 async fn site(_: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
     let config = &ortus.config;
     Ok(ok(&json!({
+        // The organisation's name for the top of every screen.
+        "name": super::policy::organisation_name(ortus).await,
         "website": config.website,
         "signup_open": config.signup.open,
         "account_days": config.signup.open.then_some(config.signup.account_days),

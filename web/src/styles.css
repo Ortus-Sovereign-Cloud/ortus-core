@@ -21,6 +21,18 @@
   --ortus-orange: #f5a35c;
   --ortus-lime: #c6f06b;
   --ortus-red: #ff7a6e;
+  /* Next UI: the quieter text, the current place, fields and raised
+     surfaces, and glass for bars and panels over the page. */
+  --ortus-text-4: #6b7182;
+  --ortus-current: #1a1d29;
+  --ortus-field: #0e1016;
+  --ortus-surface-raised: #1c1f2c;
+  --ortus-accent-soft: rgba(142, 162, 255, 0.16);
+  --ortus-accent-text: #dfe5ff;
+  --ortus-glass: rgba(28, 31, 44, 0.62);
+  --ortus-glass-strong: rgba(28, 31, 44, 0.86);
+  --ortus-glass-line: rgba(255, 255, 255, 0.08);
+  --ortus-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 12px 32px rgba(0, 0, 0, 0.35);
   --ortus-font: "Geist Variable", "Noto Sans Arabic Variable", system-ui, sans-serif;
   color-scheme: dark;
 }
@@ -59,4 +71,12 @@ html[data-text-size="150"] {
 }
 html[data-motion="reduce"] {
   --ortus-motion: 0;
+}
+
+/* Less see-through glass when the person asks for it. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --ortus-glass: #1c1f2c;
+    --ortus-glass-strong: #1c1f2c;
+  }
 }

@@ -42,7 +42,7 @@ function watchForErrors(page: Page): string[] {
 }
 
 async function chooseLanguage(page: Page, code: Code): Promise<void> {
-  await page.locator("ortus-shell nav .language > button").click();
+  await page.locator("ortus-shell header .language > button").click();
   await page.locator(`ortus-shell [role="menuitemradio"][lang="${code}"]`).click();
   await expect(page.locator("html")).toHaveAttribute("lang", code);
 }
@@ -62,11 +62,12 @@ test("the rail and the switcher show the installed apps", async ({ page }) => {
   await withApps(page);
   await page.goto("/apps");
   const nav = page.getByRole("navigation", { name: en["shell.apps"] });
-  // Home, six apps, Admin (the owner is an administrator) and All apps; the
-  // account menu's button.
-  await expect(nav.getByRole("link")).toHaveCount(9);
-  await expect(nav.getByRole("button", { name: en["account.menu"] })).toBeVisible();
-  await expect(nav.locator(".label")).toHaveText(["Mail", "Chat", "Calls", "Calendar", "Tasks", "People", "Admin", "All apps"]);
+  // Home, Today, eight apps, Admin (the owner is an administrator) and All
+  // apps, as icons named for screen readers; the account is in the top bar.
+  await expect(nav.getByRole("link")).toHaveCount(12);
+  await expect(page.getByRole("banner").getByRole("button", { name: en["account.menu"] })).toBeVisible();
+  await expect(nav.locator(".label")).toHaveText([en["shell.today"], "Mail", "Chat", "Calls", "Calendar", "Tasks", "People", "Drive", "Docs", "Admin", "All apps"]);
+  await expect(nav.getByRole("link", { name: "Mail", exact: true })).toHaveAttribute("href", "/mail");
   await expect(nav.getByRole("link", { name: en["shell.home"] })).toHaveAttribute("href", "/");
   await expect(nav.getByRole("link", { name: "All apps", exact: true })).toHaveAttribute("aria-current", "page");
 
@@ -159,10 +160,10 @@ test("a right-to-left language mirrors the layout", async ({ page }) => {
   expect(firstTile.x).toBeGreaterThan(secondTile.x);
   await expect(page.locator("ortus-app-switcher h1")).toHaveCSS("direction", "rtl");
 
-  // The language menu opens beside the rail, on its inner side.
-  await page.locator("ortus-shell nav .language > button").click();
+  // The language menu opens under the top bar, at its end (the left here).
+  await page.locator("ortus-shell header .language > button").click();
   const menu = await box("ortus-shell #languages");
-  expect(menu.x + menu.width).toBeCloseTo(width - rail.width - 8, 0);
+  expect(menu.x).toBeCloseTo(20, 0);
   // Each language is written in its own script and direction.
   await expect(page.locator('ortus-shell [role="menuitemradio"]')).toHaveText(LOCALES.map((locale) => locale.name));
   await expect(page.locator('ortus-shell [role="menuitemradio"][lang="en"]')).toHaveAttribute("dir", "ltr");
@@ -243,11 +244,11 @@ test("at 320 px (WCAG reflow) the bar holds the current app too, without sideway
   await page.setViewportSize({ width: 320, height: 640 });
   await withApps(page);
   await page.route("**/assets/apps/tasks/app.js", (route) => route.fulfill({ body: TASKS_APP, contentType: "text/javascript" }));
-  // Tasks is past the bar's first four apps: it shows there while open.
+  // Tasks is past the bar's first three apps: it shows there while open.
   await page.goto("/tasks");
   const nav = page.getByRole("navigation", { name: en["shell.apps"] });
   await expect(nav.getByRole("link", { name: "Tasks" })).toBeVisible();
-  const account = nav.getByRole("button", { name: en["account.menu"] });
+  const account = page.getByRole("button", { name: en["account.menu"] });
   await expect(account).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
@@ -344,20 +345,22 @@ test("each page has its own title, and a lost connection is said", async ({ page
   await expect(page.getByText(en["shell.disconnected"])).toBeHidden();
 });
 
-test("on a phone the rail is a bar along the bottom and every screen fits the width", async ({ page }) => {
+test("on a phone the rail is a glass bar along the bottom and every screen fits the width", async ({ page }) => {
   await withApps(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/settings");
   const nav = page.getByRole("navigation", { name: en["shell.apps"] });
   const box = (await nav.boundingBox())!;
-  expect(box.width).toBeGreaterThan(380);
-  expect(box.y + box.height).toBeGreaterThan(830);
-  // The first apps, All apps, the bell and the account fit in it.
+  // A glass bar floating along the bottom, 12 px in from each edge.
+  expect(box.width).toBeGreaterThan(360);
+  expect(box.y + box.height).toBeGreaterThan(815);
+  // Today, the first apps and All apps fit in it, each with its name.
+  await expect(nav.getByRole("link", { name: en["shell.today"] })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Mail" })).toBeVisible();
   await expect(nav.getByRole("link", { name: en["shell.allApps"] })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Admin" })).toBeHidden();
   // Admin is in the account menu instead.
-  await nav.getByRole("button", { name: en["account.menu"] }).click();
+  await page.getByRole("button", { name: en["account.menu"] }).click();
   await expect(page.getByRole("menuitem", { name: "Admin" })).toBeVisible();
   await page.keyboard.press("Escape");
   for (const path of ["/", "/apps", "/settings", "/settings/security", "/admin", "/admin/users", "/admin/sign-in", "/admin/backup", "/admin/sovereignty"]) {
@@ -371,4 +374,23 @@ test("on a phone the rail is a bar along the bottom and every screen fits the wi
     expect(over.main, path).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `test-results/phone${path.replace(/\//g, "_") || "_today"}.png` });
   }
+});
+
+test("the top bar names the organisation, opens the command bar, and holds the bell and the account", async ({ page }) => {
+  const errors = watchForErrors(page);
+  await withApps(page);
+  await page.route("**/api/v1/site", async (route) => route.fulfill({ json: { ...(await (await route.fetch()).json()), name: "Lumen Studio" } }));
+  await page.goto("/");
+  const bar = page.getByRole("banner");
+  await expect(bar.getByText("Lumen Studio")).toBeVisible();
+  // Today's date beside it on the start page only.
+  await expect(bar.locator(".date")).toContainText(en["shell.date"].replace(", {date}", ""));
+  await expect(bar.getByRole("button", { name: /^Notifications/ })).toBeVisible();
+  await bar.getByRole("button", { name: en["shell.command"] }).click();
+  await expect(page.locator("ortus-search").getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.goto("/apps");
+  await expect(bar.getByText("Lumen Studio")).toBeVisible();
+  await expect(bar.locator(".date")).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

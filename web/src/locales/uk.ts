@@ -3,6 +3,9 @@ import type { Messages } from "./en.js";
 const uk: Messages = {
   "shell.apps": "Застосунки",
   "shell.home": "Головна сторінка Ortus",
+  "shell.today": "Сьогодні",
+  "shell.command": "Шукати або виконати команду",
+  "shell.date": "Сьогодні, {date}",
   "shell.allApps": "Усі застосунки",
   "shell.disconnected": "Немає з’єднання. Те, що ви бачите, може бути застарілим; Ortus продовжить, щойно воно з’явиться.",
   "shell.allAppsShort": "Усі",

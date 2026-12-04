@@ -1,10 +1,10 @@
-import { LitElement, css, html, nothing, svg } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 import { LocalizeController } from "@lit-material/core/localize.js";
-import { installedApps, setPlace, signOut, type InstalledApp, type Me } from "../api.js";
+import { installedApps, setPlace, signOut, site, type InstalledApp, type Me, type Site } from "../api.js";
 import { LOCALES, setLocale, appName, t } from "../i18n.js";
-import { APP_ICONS, tileTints } from "../icons.js";
+import { LINE_ICONS } from "../icons.js";
 import type { MessageKey } from "../locales/en.js";
 import "./ortus-app-switcher.js";
 import "./ortus-admin.js";
@@ -19,21 +19,22 @@ import "./ortus-phone-link.js";
 import "./ortus-step-up.js";
 
 /** How many apps the rail shows before "All apps". */
-const RAIL_APPS = 6;
-/** How many the bottom bar shows on a phone-sized screen. */
-const BAR_APPS = 4;
+const RAIL_APPS = 8;
+/** How many apps a phone's bar shows besides Today and All apps. */
+const BAR_APPS = 3;
 
 /**
- * The frame every Ortus screen sits in: the app rail along the inline
- * start edge and the current screen beside it. Under 720 px wide (a
- * phone) the rail is a bar along the bottom instead, and an app gets
- * the height above it as --ortus-screen.
+ * The frame every Ortus screen sits in (Next UI): the rail of icons along
+ * the inline start edge, the glass top bar (the organisation, the command
+ * bar, the bell, the language, the account) and the current screen under
+ * it. Under 720 px wide (a phone) the rail floats along the bottom as a
+ * glass bar, and an app gets the height between the bars as
+ * --ortus-screen.
  */
 
 @customElement("ortus-shell")
 export class OrtusShell extends LitElement {
   static override styles = [
-    tileTints,
     css`
       .disconnected {
         margin: 0;
@@ -44,7 +45,8 @@ export class OrtusShell extends LitElement {
         font-size: 14px;
       }
     :host {
-      --ortus-screen: 100dvh;
+      --ortus-top: 74px;
+      --ortus-screen: calc(100dvh - var(--ortus-top));
       display: flex;
       block-size: 100dvh;
       background: var(--ortus-bg);
@@ -52,7 +54,7 @@ export class OrtusShell extends LitElement {
     }
     .skip {
       position: absolute;
-      inset-inline-start: 76px;
+      inset-inline-start: 80px;
       inset-block-start: -48px;
       z-index: 10;
       padding: 10px 14px;
@@ -65,42 +67,45 @@ export class OrtusShell extends LitElement {
     .skip:focus {
       inset-block-start: 8px;
     }
+    /* The rail: the logo, Today and the apps as icons, Admin and All
+       apps at its foot. Each name shows beside its icon on hover and
+       focus, and is the link's accessible name. */
     nav {
-      flex: 0 0 68px;
+      flex: 0 0 72px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
-      padding-block: 12px;
+      gap: 6px;
+      padding-block: 16px;
       box-sizing: border-box;
       background: var(--ortus-bg-rail);
       border-inline-end: 1px solid var(--ortus-line);
     }
     .home {
-      inline-size: 34px;
-      block-size: 34px;
-      margin-block-end: 10px;
+      inline-size: 40px;
+      block-size: 40px;
+      margin-block-end: 14px;
       border-radius: 10px;
-      background: var(--ortus-accent);
-      color: var(--ortus-bg);
       display: flex;
       align-items: center;
       justify-content: center;
     }
     .item {
-      inline-size: 52px;
+      position: relative;
+      inline-size: 44px;
+      block-size: 44px;
+      flex: none;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 3px;
-      padding-block: 7px;
+      justify-content: center;
+      gap: 2px;
       border-radius: 12px;
       border: 0;
       background: none;
-      color: var(--ortus-text-3);
+      color: var(--ortus-text-4, #6b7182);
       font: inherit;
       font-size: 11px;
-      text-align: center;
       text-decoration: none;
       cursor: pointer;
     }
@@ -108,31 +113,37 @@ export class OrtusShell extends LitElement {
       background: var(--ortus-hover);
       color: var(--ortus-text);
     }
-    .item[aria-current="page"],
-    .item[aria-expanded="true"] {
-      background: var(--ortus-hover);
-      color: var(--ortus-accent);
+    .item[aria-current="page"] {
+      background: var(--ortus-current, #1a1d29);
+      color: var(--ortus-text);
+    }
+    .letter {
+      font-size: 15px;
       font-weight: 600;
     }
-    .item span.label {
-      /* Long translations wrap onto a second line instead of being cut. */
-      max-inline-size: 60px;
-      line-height: 1.2;
-      overflow-wrap: anywhere;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
+    /* The name: a tooltip beside the rail on a computer, a caption under
+       the icon on a phone's bar. */
+    .item .label {
+      position: absolute;
+      inset-inline-start: calc(100% + 10px);
+      inset-block-start: 50%;
+      translate: 0 -50%;
+      z-index: 20;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--ortus-surface-raised, #1c1f2c);
+      border: 1px solid var(--ortus-glass-line);
+      color: var(--ortus-text);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity calc(120ms * var(--ortus-motion, 1));
     }
-    .tile {
-      inline-size: 30px;
-      block-size: 30px;
-      flex: none;
-      border-radius: 9px;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .item:hover .label,
+    .item:focus-visible .label {
+      opacity: 1;
     }
     a:focus-visible,
     button:focus-visible {
@@ -142,38 +153,125 @@ export class OrtusShell extends LitElement {
     .spacer {
       flex: 1;
     }
-    .language {
-      position: relative;
+    .column {
+      flex: 1;
+      min-inline-size: 0;
+      display: flex;
+      flex-direction: column;
     }
-    .avatar {
+    /* The top bar: the organisation, the command bar's button, the bell,
+       the language and the account. */
+    .top {
+      flex: none;
+      margin-block: 14px 0;
+      margin-inline: 20px;
+      padding-block: 10px;
+      padding-inline: 14px;
+      min-block-size: 60px;
+      box-sizing: border-box;
+      border-radius: 16px;
+      background: var(--ortus-glass);
+      border: 1px solid var(--ortus-glass-line);
+      box-shadow: var(--ortus-glass-shadow);
+      backdrop-filter: blur(16px);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      position: relative;
+      z-index: 5;
+    }
+    .org {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-inline-size: 0;
+    }
+    .date {
+      font-size: 13px;
+      color: var(--ortus-text-3);
+      white-space: nowrap;
+    }
+    .find {
+      margin-inline-start: auto;
+      flex: 0 1 420px;
+      min-inline-size: 220px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      block-size: 40px;
+      padding-inline: 12px;
+      box-sizing: border-box;
+      border-radius: 10px;
+      border: 1px solid var(--ortus-line-strong);
+      background: var(--ortus-field, #0e1016);
+      color: var(--ortus-text-3);
+      font: inherit;
+      font-size: 14px;
+      text-align: start;
+      cursor: text;
+    }
+    .find:hover {
+      border-color: var(--ortus-line-input);
+      color: var(--ortus-text-2);
+    }
+    .find span {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    kbd {
+      font: 12px var(--ortus-font);
+      color: var(--ortus-text-2);
+      border: 1px solid var(--ortus-line-input);
+      border-radius: 6px;
+      padding: 2px 6px;
+    }
+    .round {
+      inline-size: 40px;
+      block-size: 40px;
+      flex: none;
+      border-radius: 10px;
+      border: 1px solid var(--ortus-line-strong);
+      background: transparent;
+      color: var(--ortus-text-2);
+      font: inherit;
       display: flex;
       align-items: center;
       justify-content: center;
-      inline-size: 34px;
-      block-size: 34px;
-      border-radius: 10px;
-      background: var(--ortus-text);
-      color: var(--ortus-bg);
-      font-size: 12px;
-      font-weight: 600;
+      cursor: pointer;
+    }
+    .round:hover,
+    .round[aria-expanded="true"] {
+      background: var(--ortus-hover);
+      color: var(--ortus-text);
     }
     .code {
-      inline-size: 30px;
-      block-size: 30px;
-      border-radius: 9px;
-      border: 1px solid var(--ortus-line-strong);
-      display: flex;
-      align-items: center;
-      justify-content: center;
       font-size: 12px;
       font-weight: 600;
       text-transform: uppercase;
     }
+    .me {
+      inline-size: 40px;
+      block-size: 40px;
+      flex: none;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
     [popover] {
       position: fixed;
       inset: auto;
-      inset-block-end: 12px;
-      inset-inline-start: 76px;
+      inset-block-start: 80px;
+      inset-inline-end: 20px;
       margin: 0;
       min-inline-size: 180px;
       padding: 6px;
@@ -185,7 +283,6 @@ export class OrtusShell extends LitElement {
     }
     #account {
       min-inline-size: 260px;
-      inset-block-end: 60px;
     }
     .who {
       display: flex;
@@ -235,15 +332,6 @@ export class OrtusShell extends LitElement {
     [role="menuitem"]:focus-visible {
       background: var(--ortus-hover);
     }
-    /* Admin is in the rail; on a phone's bar there is no room for it. */
-    [role="menuitem"].narrow {
-      display: none;
-    }
-    @media (max-width: 720px) {
-      [role="menuitem"].narrow {
-        display: flex;
-      }
-    }
     [role="menuitem"].out {
       color: var(--ortus-red);
     }
@@ -273,35 +361,41 @@ export class OrtusShell extends LitElement {
     }
     main {
       flex: 1;
-      min-inline-size: 0;
+      min-block-size: 0;
       overflow: auto;
     }
-    /* A phone: the rail becomes a bar along the bottom with the first
-       apps, All apps, the bell and the account; the rest is a tap away
-       under All apps, the language under My settings. */
+    /* A phone: the rail floats along the bottom as a glass bar with
+       Today, the first apps and All apps, each with its name under it;
+       the top bar keeps the organisation, a search button, the bell and
+       the account. */
     @media (max-width: 720px) {
       :host {
-        --ortus-bar: calc(60px + env(safe-area-inset-bottom, 0px));
-        --ortus-screen: calc(100dvh - var(--ortus-bar));
-        flex-direction: column;
-      }
-      main {
-        order: 1;
+        --ortus-top: 60px;
+        --ortus-bar: calc(96px + env(safe-area-inset-bottom, 0px));
+        --ortus-screen: calc(100dvh - var(--ortus-top) - var(--ortus-bar));
       }
       nav {
-        order: 2;
-        flex: 0 0 var(--ortus-bar);
+        position: fixed;
+        z-index: 6;
+        inset-inline: 12px;
+        inset-block-end: calc(12px + env(safe-area-inset-bottom, 0px));
+        block-size: 72px;
         flex-direction: row;
         justify-content: space-around;
         gap: 0;
-        padding-block: 4px env(safe-area-inset-bottom, 0px);
-        padding-inline: 4px;
-        border-inline-end: 0;
-        border-block-start: 1px solid var(--ortus-line);
+        padding-block: 0;
+        padding-inline: 6px;
+        border: 1px solid var(--ortus-glass-line);
+        border-radius: 26px;
+        background: var(--ortus-glass-strong);
+        box-shadow: var(--ortus-glass-shadow);
+        backdrop-filter: blur(16px);
+      }
+      main {
+        padding-block-end: var(--ortus-bar);
       }
       .home,
       .spacer,
-      .language,
       .item.extra {
         display: none;
       }
@@ -309,31 +403,67 @@ export class OrtusShell extends LitElement {
         flex: 1 1 0;
         inline-size: auto;
         min-inline-size: 44px;
-        max-inline-size: 72px;
-        padding-block: 4px;
+        max-inline-size: 76px;
+        block-size: 60px;
+        border-radius: 16px;
+        color: var(--ortus-text-3);
       }
-      .item span.label {
-        -webkit-line-clamp: 1;
-        white-space: nowrap;
+      .item[aria-current="page"] {
+        background: var(--ortus-accent-soft);
+        color: var(--ortus-accent-text, #dfe5ff);
+      }
+      .item .label {
+        position: static;
+        translate: none;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        opacity: 1;
+        max-inline-size: 100%;
+        overflow: hidden;
         text-overflow: ellipsis;
+      }
+      .top {
+        margin-block-start: 8px;
+        margin-inline: 8px;
+        padding-block: 6px;
+        padding-inline: 12px;
+        min-block-size: 52px;
+        gap: 8px;
+      }
+      .date,
+      .find span,
+      .find kbd {
+        display: none;
+      }
+      .find {
+        flex: none;
+        min-inline-size: 0;
+        inline-size: 40px;
+        justify-content: center;
+        padding: 0;
+        cursor: pointer;
       }
       [popover] {
         inset-inline: 8px;
-        inset-block-end: calc(var(--ortus-bar) + 8px);
+        inset-block-start: 64px;
         max-inline-size: calc(100vw - 16px);
         box-sizing: border-box;
-      }
-      #account {
-        inset-block-end: calc(var(--ortus-bar) + 8px);
       }
       .skip {
         inset-inline-start: 8px;
       }
     }
-    /* 320 px (a small phone, or 200% zoom): eight places still fit. */
+    /* 320 px (a small phone, or 200% zoom): five places still fit. */
     @media (max-width: 359px) {
       .item {
         min-inline-size: 36px;
+      }
+      .org {
+        font-size: 14px;
       }
     }
     .missing {
@@ -373,6 +503,8 @@ export class OrtusShell extends LitElement {
   private readonly appElements = new Map<string, HTMLElement>();
   private readonly appsTried = new Set<string>();
   @state() private apps: InstalledApp[] | undefined;
+  /** The organisation's name and what the installation offers. */
+  @state() private site: Site | undefined;
   @state() private failed = false;
   /** The browser has no connection: what is on screen may be out of date. */
   @state() private disconnected = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -440,6 +572,9 @@ export class OrtusShell extends LitElement {
 
   private async load(): Promise<void> {
     this.failed = false;
+    void site()
+      .then((answer) => (this.site = answer))
+      .catch(() => undefined);
     try {
       this.apps = await installedApps();
       // Where the person is, so the next sign-in opens it again.
@@ -468,98 +603,113 @@ export class OrtusShell extends LitElement {
     this.renderRoot.querySelector<HTMLElement>("#languages")?.hidePopover();
   }
 
+  /** The rail's apps: the installed ones people use, not Admin or My settings. */
+  private railApps(): InstalledApp[] {
+    return (this.apps ?? []).filter((app) => app.id !== "admin" && app.id !== "settings").slice(0, RAIL_APPS);
+  }
+
+  /** "Today, Wednesday 2 December" in the person's language. */
+  private today(): string {
+    const date = new Intl.DateTimeFormat(this.localize.lang, { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+    return t(this.localize, "shell.date", { date });
+  }
+
   override render() {
     const lang = this.localize.lang.split("-")[0];
+    const path = location.pathname;
+    const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
     return html`
       <a class="skip" href="#content">${t(this.localize, "shell.skip")}</a>
       <nav aria-label=${t(this.localize, "shell.apps")}>
         <a class="home" href="/" aria-label=${t(this.localize, "shell.home")}>
-          <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
-            <g fill="currentColor">
-              <path d="M22 30 L4 30 A18 18 0 0 1 22 12 Z" />
-              <path d="M26 30 L26 12 A18 18 0 0 1 44 30 Z" />
-              <rect x="4" y="34" width="40" height="5" rx="2.5" />
-            </g>
+          <svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M22 30 L4 30 A18 18 0 0 1 22 12 Z" fill="#8EA2FF" />
+            <path d="M26 30 L26 12 A18 18 0 0 1 44 30 Z" fill="#6E86FF" />
+            <rect x="4" y="34" width="40" height="5" rx="2.5" fill="#4FD1C5" />
           </svg>
         </a>
-        ${(this.apps ?? []).slice(0, RAIL_APPS).map((app, i) => this.railItem(app, i >= BAR_APPS))}
-        ${this.me && this.me.role !== "member" ? this.railItem({ id: "admin", group: "organisation", path: "/admin" }, true) : nothing}
-        <a class="item" href="/apps" aria-current=${location.pathname === "/apps" ? "page" : nothing} aria-label=${t(this.localize, "shell.allApps")}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="4" y="4" width="6" height="6" rx="1" />
-            <rect x="14" y="4" width="6" height="6" rx="1" />
-            <rect x="4" y="14" width="6" height="6" rx="1" />
-            <rect x="14" y="14" width="6" height="6" rx="1" />
-          </svg>
-          <span class="label">${t(this.localize, "shell.allAppsShort")}</span>
-        </a>
+        ${this.item("today", "/", t(this.localize, "shell.today"), path === "/")}
+        ${this.railApps().map((app, i) => this.item(app.id, app.path, appName(this.localize, app.id), this.current()?.id === app.id, i >= BAR_APPS))}
         <span class="spacer"></span>
-        ${this.me ? html`<ortus-notifications></ortus-notifications>` : nothing}
-        ${this.me
-          ? html`<button
-                class="item"
-                popovertarget="account"
-                aria-haspopup="menu"
-                aria-expanded=${this.accountOpen ? "true" : "false"}
-                aria-label=${t(this.localize, "account.menu")}
-                aria-current=${location.pathname.startsWith("/settings") ? "page" : nothing}
-              >
-                <ortus-avatar .name=${this.me.name} .user=${this.me.id}></ortus-avatar>
-              </button>
-              <div
-                id="account"
-                popover
-                role="menu"
-                aria-label=${t(this.localize, "account.menu")}
-                @toggle=${(event: ToggleEvent) => this.menuToggle(event, (v) => (this.accountOpen = v))}
-                @keydown=${this.menuKeys}
-              >
-                <div class="who">
-                  <ortus-avatar size="48" radius="14" .name=${this.me.name} .user=${this.me.id}></ortus-avatar>
-                  <div>
-                    <strong>${this.me.name}</strong>
-                    <small>${this.me.email}</small>
-                    <small class="role">${t(this.localize, `people.${this.me.role}` as MessageKey)}</small>
-                  </div>
-                </div>
-                <a role="menuitem" href="/settings" @click=${this.closeMenus}>${t(this.localize, "account.settings")}</a>
-                <a role="menuitem" href="/settings/security" @click=${this.closeMenus}>${t(this.localize, "account.security")}</a>
-                ${this.me.role !== "member"
-                  ? html`<a role="menuitem" class="narrow" href="/admin" @click=${this.closeMenus}>${t(this.localize, "admin.title")}</a>`
-                  : nothing}
-                <button
-                  role="menuitem"
-                  @click=${() => {
-                    this.closeMenus();
-                    void this.renderRoot.querySelector("ortus-phone-link")?.open();
-                  }}
-                >
-                  ${t(this.localize, "account.phone")}
-                </button>
-                <button role="menuitem" class="out" @click=${this.signOutHere}>${t(this.localize, "account.signOut")}</button>
-              </div>
-              <ortus-phone-link></ortus-phone-link>
-              <ortus-step-up></ortus-step-up>`
-          : nothing}
-        <div class="language">
-          <button class="item" popovertarget="languages" aria-haspopup="menu" aria-expanded=${this.languageOpen ? "true" : "false"} aria-label=${t(this.localize, "language.label")}>
-            <span class="code" aria-hidden="true">${lang}</span>
-          </button>
-          <div id="languages" popover role="menu" aria-label=${t(this.localize, "language.label")} @toggle=${(event: ToggleEvent) => this.menuToggle(event, (v) => (this.languageOpen = v))} @keydown=${this.menuKeys}>
-            ${LOCALES.map(
-              (locale) => html`
-                <button role="menuitemradio" aria-checked=${locale.code === lang ? "true" : "false"} lang=${locale.code} dir=${locale.dir} @click=${() => this.choose(locale.code)}>
-                  ${locale.name}
-                </button>
-              `,
-            )}
-          </div>
-        </div>
+        ${this.me && this.me.role !== "member" ? this.item("admin", "/admin", t(this.localize, "admin.title"), this.current()?.id === "admin", true) : nothing}
+        ${this.item("apps", "/apps", t(this.localize, "shell.allApps"), path === "/apps")}
       </nav>
-      <main id="content" tabindex="-1">
-        ${this.disconnected ? html`<p class="disconnected" role="status">${t(this.localize, "shell.disconnected")}</p>` : nothing}
-        ${this.screen()}
-      </main>
+      <div class="column">
+        <header class="top">
+          <span class="org">${this.site?.name ?? ""}</span>
+          ${path === "/" && this.site ? html`<span class="date">· ${this.today()}</span>` : nothing}
+          ${this.me
+            ? html`<button class="find" aria-keyshortcuts=${mac ? "Meta+K" : "Control+K"} aria-label=${t(this.localize, "shell.command")} @click=${() => this.renderRoot.querySelector("ortus-search")?.show()}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${unsafeSVG(LINE_ICONS.search!)}</svg>
+                <span aria-hidden="true">${t(this.localize, "shell.command")}</span>
+                <kbd aria-hidden="true">${mac ? "⌘K" : "Ctrl K"}</kbd>
+              </button>`
+            : html`<span class="spacer"></span>`}
+          ${this.me ? html`<ortus-notifications></ortus-notifications>` : nothing}
+          <div class="language">
+            <button class="round" popovertarget="languages" aria-haspopup="menu" aria-expanded=${this.languageOpen ? "true" : "false"} aria-label=${t(this.localize, "language.label")}>
+              <span class="code" aria-hidden="true">${lang}</span>
+            </button>
+            <div id="languages" popover role="menu" aria-label=${t(this.localize, "language.label")} @toggle=${(event: ToggleEvent) => this.menuToggle(event, (v) => (this.languageOpen = v))} @keydown=${this.menuKeys}>
+              ${LOCALES.map(
+                (locale) => html`
+                  <button role="menuitemradio" aria-checked=${locale.code === lang ? "true" : "false"} lang=${locale.code} dir=${locale.dir} @click=${() => this.choose(locale.code)}>
+                    ${locale.name}
+                  </button>
+                `,
+              )}
+            </div>
+          </div>
+          ${this.me
+            ? html`<button
+                  class="me"
+                  popovertarget="account"
+                  aria-haspopup="menu"
+                  aria-expanded=${this.accountOpen ? "true" : "false"}
+                  aria-label=${t(this.localize, "account.menu")}
+                >
+                  <ortus-avatar size="36" radius="18" .name=${this.me.name} .user=${this.me.id}></ortus-avatar>
+                </button>
+                <div
+                  id="account"
+                  popover
+                  role="menu"
+                  aria-label=${t(this.localize, "account.menu")}
+                  @toggle=${(event: ToggleEvent) => this.menuToggle(event, (v) => (this.accountOpen = v))}
+                  @keydown=${this.menuKeys}
+                >
+                  <div class="who">
+                    <ortus-avatar size="48" radius="14" .name=${this.me.name} .user=${this.me.id}></ortus-avatar>
+                    <div>
+                      <strong>${this.me.name}</strong>
+                      <small>${this.me.email}</small>
+                      <small class="role">${t(this.localize, `people.${this.me.role}` as MessageKey)}</small>
+                    </div>
+                  </div>
+                  <a role="menuitem" href="/settings" @click=${this.closeMenus}>${t(this.localize, "account.settings")}</a>
+                  <a role="menuitem" href="/settings/security" @click=${this.closeMenus}>${t(this.localize, "account.security")}</a>
+                  ${this.me.role !== "member" ? html`<a role="menuitem" href="/admin" @click=${this.closeMenus}>${t(this.localize, "admin.title")}</a>` : nothing}
+                  <a role="menuitem" href="/apps" @click=${this.closeMenus}>${t(this.localize, "shell.allApps")}</a>
+                  <button
+                    role="menuitem"
+                    @click=${() => {
+                      this.closeMenus();
+                      void this.renderRoot.querySelector("ortus-phone-link")?.open();
+                    }}
+                  >
+                    ${t(this.localize, "account.phone")}
+                  </button>
+                  <button role="menuitem" class="out" @click=${this.signOutHere}>${t(this.localize, "account.signOut")}</button>
+                </div>
+                <ortus-phone-link></ortus-phone-link>
+                <ortus-step-up></ortus-step-up>`
+            : nothing}
+        </header>
+        <main id="content" tabindex="-1">
+          ${this.disconnected ? html`<p class="disconnected" role="status">${t(this.localize, "shell.disconnected")}</p>` : nothing}
+          ${this.screen()}
+        </main>
+      </div>
       ${this.me ? html`<ortus-search></ortus-search>` : nothing}
     `;
   }
@@ -619,20 +769,17 @@ export class OrtusShell extends LitElement {
     `;
   }
 
-  /** An app in the rail; `extra` ones are left out of a phone's bar,
-   *  unless open now (the bar always shows where the person is). */
-  private railItem(app: InstalledApp, extra = false) {
-    const icon = APP_ICONS[app.id];
-    const name = appName(this.localize, app.id);
-    const here = this.current()?.id === app.id;
+  /** A place in the rail: its icon, and its name as the accessible name
+   *  and the tooltip. `extra` ones are left out of a phone's bar, unless
+   *  open now (the bar always shows where the person is). */
+  private item(id: string, href: string, name: string, here: boolean, extra = false) {
+    const icon = LINE_ICONS[id];
     return html`
-      <a class=${extra && !here ? "item extra" : "item"} href=${app.path} aria-current=${here ? "page" : nothing}>
+      <a class=${extra && !here ? "item extra" : "item"} href=${href} aria-current=${here ? "page" : nothing} aria-label=${name}>
         ${icon
-          ? html`<span class="tile" data-app=${app.id} aria-hidden="true">
-              ${svg`<svg width="17" height="17" viewBox="0 0 48 48">${unsafeSVG(icon.svg)}</svg>`}
-            </span>`
-          : nothing}
-        <span class="label">${name}</span>
+          ? html`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${unsafeSVG(icon)}</svg>`
+          : html`<span class="letter" aria-hidden="true">${(name[0] ?? "•").toUpperCase()}</span>`}
+        <span class="label" aria-hidden="true">${name}</span>
       </a>
     `;
   }

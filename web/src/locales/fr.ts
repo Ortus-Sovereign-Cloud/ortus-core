@@ -3,6 +3,9 @@ import type { Messages } from "./en.js";
 const fr: Messages = {
   "shell.apps": "Applications",
   "shell.home": "Accueil Ortus",
+  "shell.today": "Aujourd’hui",
+  "shell.command": "Rechercher ou lancer une commande",
+  "shell.date": "Aujourd’hui, {date}",
   "shell.allApps": "Toutes les applications",
   "shell.disconnected": "Pas de connexion. Ce que vous voyez peut ne pas être à jour ; Ortus reprend dès son retour.",
   "shell.allAppsShort": "Toutes",

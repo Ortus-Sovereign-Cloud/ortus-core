@@ -83,6 +83,74 @@ pub async fn set_setting(store: &dyn AsyncStore, key: &str, value: &str) -> Stor
     tx.commit().await
 }
 
+/// The organisation's name, as people see it at the top of every screen:
+/// what an owner set, else the workspace's name (hosted), else the host.
+pub async fn organisation_name(ortus: &Instance) -> String {
+    if let Ok(Some(name)) = setting(ortus.store.as_ref(), "organisation_name").await {
+        return name;
+    }
+    let host = ortus
+        .config
+        .public_url
+        .split("://")
+        .nth(1)
+        .unwrap_or_default()
+        .split(['/', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    match ortus.config.vars {
+        crate::config::Vars::Own(_) => host.split('.').next().unwrap_or_default().to_string(),
+        _ => host,
+    }
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    name: String,
+}
+
+/// An owner names the organisation (1 to 80 letters; empty goes back to
+/// the address).
+async fn rename(request: &Request, ortus: &Arc<Instance>) -> Result<Response, ApiError> {
+    let me = super::current(request, ortus)
+        .await
+        .ok_or_else(ApiError::sign_in)?;
+    let input: Rename = body(request)?;
+    let name = input.name.trim();
+    if name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("A name has up to 80 letters."));
+    }
+    let store = ortus.store.as_ref();
+    if name.is_empty() {
+        store
+            .execute(
+                "DELETE FROM core_settings WHERE key = 'organisation_name'",
+                &[],
+            )
+            .await?;
+    } else {
+        set_setting(store, "organisation_name", name).await?;
+    }
+    super::audit(
+        ortus,
+        crate::audit::Event::new("core.organisation_renamed", crate::audit::Outcome::Done)
+            .by(&me.user.id)
+            .with(json!({ "name": name })),
+    )
+    .await;
+    Ok(ok(&json!({ "name": organisation_name(ortus).await })))
+}
+
+fn h_rename(
+    request: Request,
+    _: PathParams,
+    _: ConnectionInfo,
+    ortus: Arc<Instance>,
+) -> BoxFuture<'static, Response> {
+    Box::pin(async move { answer(&request, rename(&request, &ortus).await) })
+}
+
 pub async fn current(store: &dyn AsyncStore) -> StoreResult<Policy> {
     Ok(setting(store, "sign_in_policy")
         .await?
@@ -249,6 +317,7 @@ fn any_object() -> Value {
 pub fn routes() -> Vec<Route> {
     vec![
         Route { method: Method::Get, path: "/admin/sign-in", id: "getSignInPolicy", tag: "sign-in", summary: "The sign-in policy, who still depends on a password, today's numbers and recent sign-ins.", access: Access::Admin, response: any_object, handler: h_show },
+        Route { method: Method::Put, path: "/admin/organisation", id: "setOrganisationName", tag: "sign-in", summary: "Name the organisation, shown at the top of every screen: {name} (up to 80 letters; empty uses the address).", access: Access::Owner, response: any_object, handler: h_rename },
         Route { method: Method::Put, path: "/admin/sign-in", id: "setSignInPolicy", tag: "sign-in", summary: "Set the sign-in policy: {password, session_idle_days, session_max_days}. Turning passwords off is refused while someone would be locked out.", access: Access::Owner, response: any_object, handler: h_change },
     ]
 }

@@ -725,6 +725,48 @@
         ]
       }
     },
+    "/api/v1/admin/organisation": {
+      "put": {
+        "description": "For owners.",
+        "operationId": "setOrganisationName",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Any error, in the common error format."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Name the organisation, shown at the top of every screen: {name} (up to 80 letters; empty uses the address).",
+        "tags": [
+          "sign-in"
+        ]
+      }
+    },
     "/api/v1/admin/overview": {
       "get": {
         "description": "For administrators and owners.",

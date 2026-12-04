@@ -28,7 +28,7 @@ interface Listing {
 type Tab = "all" | "mention" | "approval" | "alert";
 
 /**
- * The bell on the rail and the notification centre (WebNotifications
+ * The bell in the top bar and the notification centre (WebNotifications
  * board): what apps told the person, newest first, by kind; quiet hours
  * and do not disturb at the foot. Looks again every 30 seconds.
  */
@@ -40,12 +40,13 @@ export class OrtusNotifications extends LitElement {
     }
     .bell {
       position: relative;
-      inline-size: 44px;
-      block-size: 44px;
-      border-radius: 12px;
-      border: 0;
-      background: none;
-      color: var(--ortus-text-3);
+      flex: none;
+      inline-size: 40px;
+      block-size: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--ortus-line-strong, #2a2e3a);
+      background: transparent;
+      color: var(--ortus-text-2);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -58,8 +59,8 @@ export class OrtusNotifications extends LitElement {
     }
     .dot {
       position: absolute;
-      inset-inline-end: 8px;
-      inset-block-start: 8px;
+      inset-inline-end: 7px;
+      inset-block-start: 7px;
       inline-size: 8px;
       block-size: 8px;
       border-radius: 50%;
@@ -68,8 +69,8 @@ export class OrtusNotifications extends LitElement {
     #panel {
       position: fixed;
       inset: auto;
-      inset-block-start: 76px;
-      inset-inline-end: 24px;
+      inset-block-start: 80px;
+      inset-inline-end: 20px;
       margin: 0;
       inline-size: min(480px, calc(100vw - 48px));
       max-block-size: calc(100vh - 100px);
@@ -84,7 +85,7 @@ export class OrtusNotifications extends LitElement {
     /* A phone: the panel fills the width above the bottom bar. */
     @media (max-width: 720px) {
       #panel {
-        inset-block-start: 8px;
+        inset-block-start: 64px;
         inset-inline: 8px;
         inline-size: auto;
         max-block-size: calc(var(--ortus-screen, 100dvh) - 16px);

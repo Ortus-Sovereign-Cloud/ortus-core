@@ -4,6 +4,9 @@ import type { Message } from "@lit-material/core/localize.js";
 const en = {
   "shell.apps": "Apps",
   "shell.home": "Ortus home",
+  "shell.today": "Today",
+  "shell.command": "Search, or run a command",
+  "shell.date": "Today, {date}",
   "shell.allApps": "All apps",
   "shell.disconnected": "No connection. What you see may be out of date; Ortus carries on when it is back.",
   "shell.allAppsShort": "All apps",
