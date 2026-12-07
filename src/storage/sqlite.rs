@@ -229,14 +229,19 @@ async fn start_on(
     let turn = tokio::time::timeout(super::BUSY_LIMIT, Arc::clone(turn).lock_owned())
         .await
         .map_err(|_| StoreError::Database(super::BUSY_MESSAGE.into()))?;
-    let mut transaction = SqliteTransaction {
+    // Open before BEGIN is sent: a caller dropped while waiting for BEGIN's
+    // answer (a heartbeat in a select!) then queues a rollback behind it.
+    // Marked open only after the answer, the BEGIN would still run, leave
+    // the connection inside a transaction with the turn released, and the
+    // next BEGIN would fail ("cannot start a transaction within a
+    // transaction"). A rollback with no transaction open does nothing.
+    let transaction = SqliteTransaction {
         commands: commands.clone(),
-        open: false,
+        open: true,
         failed: false,
         _turn: turn,
     };
     transaction.ask(begin).await?;
-    transaction.open = true;
     Ok(Box::new(transaction) as Box<dyn AsyncTransaction>)
 }
 

@@ -35,6 +35,7 @@ on_both_engines!(
     in_lists_of_any_length,
     a_transaction_that_does_nothing_ends_cleanly,
     an_up_to_date_database_is_known_by_one_read,
+    a_start_dropped_half_way_leaves_no_transaction_open,
 );
 
 const NOTES: Migration = Migration { version: 1, name: "notes", sql: "CREATE TABLE notes (id BIGINT PRIMARY KEY, title TEXT NOT NULL, body {{blob}}, pinned BIGINT)" };
@@ -466,4 +467,40 @@ fn a_transaction_that_does_nothing_ends_cleanly(db: &Fresh) {
         .query("SELECT id FROM notes", &[])
         .unwrap()
         .is_empty());
+}
+
+/// A caller dropped while its transaction starts (a heartbeat inside a
+/// select! when the work it watches ends) leaves nothing open behind it:
+/// the next transaction starts and commits.
+fn a_start_dropped_half_way_leaves_no_transaction_open(db: &Fresh) {
+    let store = (db.open)();
+    migrate(store.as_ref(), "test", &[NOTES], 1).unwrap();
+    ortus_core::runtime::block_on(async {
+        for id in 0..50i64 {
+            {
+                let params = [Value::from(1000 + id)];
+                let mut started = std::pin::pin!(store.execute(
+                    "INSERT INTO notes (id, title) VALUES ($1, 'dropped')",
+                    &params,
+                ));
+                // One step: the start is under way, its answer not yet read.
+                let _ = std::future::Future::poll(
+                    started.as_mut(),
+                    &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                );
+            }
+            let mut tx = store.begin().await.unwrap();
+            tx.execute(
+                "INSERT INTO notes (id, title) VALUES ($1, 'kept')",
+                &[id.into()],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+    });
+    let kept = on(&*store)
+        .query("SELECT id FROM notes WHERE title = 'kept'", &[])
+        .unwrap();
+    assert_eq!(50, kept.len());
 }
